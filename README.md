@@ -83,6 +83,7 @@ The diary, the plan and the zones records are local files under `$PACE_HOME` (de
 
 `pace chart` writes PNG charts (1200 x 675 px) to `$PACE_HOME/charts/` unless `--out` names a `.png` path; the envelope returns the path.
 Output contract: `docs/CONTRACT.md`.
+
 ## Claude Code skills
 
 The `pace` and `dash` skills load in Claude Code sessions started in this repo.

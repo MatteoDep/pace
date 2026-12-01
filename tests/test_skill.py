@@ -275,6 +275,7 @@ def test_dash_frontmatter() -> None:
     assert fm["allowed-tools"] == DASH_TOOLS
     assert "disable-model-invocation" not in fm
     assert "/dash" in fm["description"]
+    assert ": " not in fm["description"] and " #" not in fm["description"], "breaks YAML"
 
 
 def test_dash_tools_resolve() -> None:
@@ -294,10 +295,17 @@ def test_dash_flow() -> None:
     assert apply_at < lines.index(_line_with(lines, "pace export"))
     deletes = _line_with(lines, "delete", "`applied`")
     assert "`refused`" in deletes and "`failed`" in deletes and "no `id`" in deletes
-    assert "dropped" in _line_with(lines, "conflict", "settings-pending")
+    conflict = _line_with(lines, "conflict", "settings-pending")
+    assert "drop it" in conflict and "3 tries" in conflict
     assert "skip" in _line_with(lines, "export fails")
     assert "Generated" in _line_with(lines, "jq -c")
-    for phrase in ("pinned", "nothing pending", "verbatim", "page check", "never ask", "auth_required"):
+    assert "5-minute timeout" in _line_with(lines, "pace requests apply -")
+    assert "whole dashboard" in _line_with(lines, "Artifact `delete`", "`path`")
+    assert "keep `settings-pending`" in _line_with(lines, "`pace diary set` call fails")
+    assert "letters, digits" in _line_with(lines, "`shoe.set`", "`weight.add`")
+    for phrase in ("pinned", "nothing pending go on to step 4", "this file wins", "verbatim", "page check",
+                   "never ask", "auth_required", "0-90", "single-quoted", "never Read the bundle",
+                   "Do not read `../pace/SKILL.md`"):
         assert phrase in flat, phrase
     assert len(text.splitlines()) <= 70
 

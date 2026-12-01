@@ -33,7 +33,7 @@ Today this only happens inside a full coach session (session start applies reque
   - `model: haiku`: with `context: fork` this is the subagent's model, whether the user types `/dash` or `/loop` fires it.
   - `allowed-tools` for the calls it makes: `pace diary show`, `pace diary set` for the three settings keys only, `pace requests apply` (the list on stdin, so no scratch file), `pace export`, `jq -c` (the bundle times, without reading the whole bundle), Read, Artifact, ArtifactData.
   - No `disable-model-invocation`: the docs say a scheduled fire runs only skills Claude may invoke on its own, so that key would break `/loop 1h /dash`.
-    Instead the description is narrow: use only when the user types `/dash` or asks for a quick dashboard refresh or apply, never as part of a coach session.
+    Instead the description is narrow: use only when the user types `/dash` or asks for just a quick dashboard refresh, never as part of a coach session.
 - The procedure stays in `pace/dashboard.md` (Requests, Settings, Refresh); `/dash` reads it and adds only the fast path, so the steps never drift apart.
 - Order:
   1. In parallel: `pace diary show` (for `dashboard.url` and the settings), Read `dashboard.md`.

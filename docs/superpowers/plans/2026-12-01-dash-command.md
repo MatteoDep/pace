@@ -217,3 +217,15 @@ Run on 2026-12-01 against the real dashboard, with a seeded `weight.add` of 10 k
 - `/loop 1m /dash`: it ran once at once and then on two scheduled fires (no `disable-model-invocation`), each about 40 seconds with a warm cache.
 - Cost: the Haiku run is cheap, but each run's reply turn reads the whole session on the session's model (about $0.05 a run in an Opus session at 62k context), so the README suggests a fresh session on a small model for a long loop.
 - No fallback was needed.
+
+## Branch review changes
+
+The branch review (fable) found no critical defect; fixed:
+- An Artifact `delete` without `path` deletes the whole dashboard, and `Artifact` is pre-allowed: the skill now always passes the asset id.
+- `pace requests apply` gets a 5-minute timeout (its budget is 240 s plus the lock wait; the Bash default is 2 minutes).
+- dashboard.md says "when it is empty, stop" and refreshes only after an apply: the skill now says it wins where they differ and goes on to the refresh with nothing pending.
+- The heredoc relied on Haiku's JSON escaping: a request document is now passed only when its `op` is known and every value is a number or a string of letters, digits, spaces and `. : + _ -` (every valid field fits).
+- A failed `pace diary set` keeps `settings-pending`.
+- A batch conflict names one entry at a time: up to 3 tries, dropping or re-pinning each, then a reply that the refresh did not land.
+- Minor: no pin for a `settings-current` that does not exist yet; "do not read `../pace/SKILL.md`"; a test that the description stays valid YAML; tests for each fix, each checked by breaking the skill text.
+- Kept: saving the documents with `out_dir` and building the list with `jq` (the saved files carry neither id nor version, so it adds steps); `units` defaults to metric in `settings-current` (a coach session derives it from Garmin).
