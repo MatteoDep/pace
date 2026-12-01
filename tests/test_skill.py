@@ -305,3 +305,10 @@ def test_dash_flow() -> None:
 def test_frontmatter_parser() -> None:
     fm = _frontmatter("---\nname: x\nallowed-tools:\n  - Read\n  - Bash(pace export *)\nmodel: haiku\n---\nbody\n")
     assert fm == {"name": "x", "allowed-tools": ["Read", "Bash(pace export *)"], "model": "haiku"}
+
+
+def test_dash_documented() -> None:
+    readme = " ".join((ROOT / "README.md").read_text().split())
+    assert "/dash" in readme and "/loop" in readme and "optional" in readme
+    assert "/dash" in " ".join(_section(DASHBOARD.read_text(), "## Unattended runs").split())
+    assert "pace requests apply -" in _section(DASHBOARD.read_text(), "## Requests")

@@ -62,6 +62,7 @@ Before the press the page shows exactly what will be written; after it, the requ
 Apply them at session start (SKILL.md) and in unattended runs, when `dashboard.url` is set:
 1. ArtifactData `list` the collection `data/requests/pending`; when it is empty, stop.
 2. Write the documents to a scratch file as a JSON list of `{"id", "version", "at", "op", "params"}` (id and version from the listing, the other fields copied unchanged from the document), and run `pace requests apply FILE` with a 5-minute timeout.
+   The list may go on stdin instead (`pace requests apply -`), as `/dash` does.
 3. In one `batch`, delete each document whose result is `applied` or `refused`, pinned to the `version` you read; keep the `failed` ones for the next run.
 4. Tell the athlete in one line what was applied, and each refused request with its reason, once.
 5. When anything was applied, refresh the dashboard (Refresh) so the page shows it, unless a full check-in in this session refreshes it at its end.
@@ -92,4 +93,5 @@ Read `check` once, and record a diary `note` with what changed and why.
 ## Unattended runs
 
 The unattended session (project 2) refreshes and applies requests only; it never creates or redesigns the dashboard.
+`/dash` (`.claude/skills/dash`) runs Requests, Settings and Refresh alone on Haiku, typed or under `/loop`; it never edits the page, so a failed page check is reported for a coach session to fix.
 It needs permission for Bash `pace export` and `pace requests apply`, the Artifact asset upload and delete, and ArtifactData reads, batched dataset updates, sets and deletes on this artifact (the dataset documents, the settings documents and the request documents).
