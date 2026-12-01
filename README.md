@@ -97,6 +97,7 @@ ln -s "$PWD/.claude/skills/pace" ~/.claude/skills/pace
 It runs on Haiku in its own context and asks nothing, so it also works from a phone through Remote Control.
 `/loop 1h /dash` (any interval) runs it on a schedule while the session stays open and the computer awake.
 Each run costs a Haiku run, a short reply turn on the session's model and about 14 Garmin calls, even when nothing changed.
+That reply turn reads the whole session on the session's model, so for a long loop start a fresh session on a small model (`claude --model haiku`) and run the loop there.
 
 `pace` must be on PATH: this repo's `.venv/bin`, or a user-wide editable install pinned to the lock file:
 

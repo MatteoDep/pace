@@ -207,3 +207,13 @@ The plan review (sonnet) found, and the plan now handles:
 - Request deletes now run with the export, as dashboard.md does right after the apply; an export failure skips only the dataset batch.
 - Phrase tests are anchored to lines (one sentence per line), so a phrase in the wrong place fails.
 - Kept against the review: removing the user-level `~/.claude/skills/pace` symlink, which the user asked for.
+
+## Live results
+
+Run on 2026-12-01 against the real dashboard, with a seeded `weight.add` of 10 kg (refused by validation, no Garmin call) and a `settings-pending` repeating the current `weight_days`.
+- Headless `claude -p` sessions have no Artifact or ArtifactData tools at all, so they cannot run `/dash`; the run there stopped cleanly and touched nothing.
+- Interactive session (auto mode, as the user's remote session), typed `/dash`: the fork ran on `claude-haiku-5-5` with the Artifact tools, no permission prompt, in the planned rounds; the request was refused and deleted, `settings-pending` deleted, all 11 file datasets and `settings-current` carry the bundle's `Generated` time, only the new and the replaced bundle remain.
+  It took 5.5 minutes because the export ran cold (last export 30 hours earlier); the rest took about 35 seconds.
+- `/loop 1m /dash`: it ran once at once and then on two scheduled fires (no `disable-model-invocation`), each about 40 seconds with a warm cache.
+- Cost: the Haiku run is cheap, but each run's reply turn reads the whole session on the session's model (about $0.05 a run in an Opus session at 62k context), so the README suggests a fresh session on a small model for a long loop.
+- No fallback was needed.
