@@ -13,6 +13,11 @@ REF = SKILL_DIR / "reference.md"
 COACHING = SKILL_DIR / "coaching.md"
 DASHBOARD = SKILL_DIR / "dashboard.md"
 FILES = (SKILL, REF, COACHING, DASHBOARD)
+DASH = ROOT / ".claude" / "skills" / "dash" / "SKILL.md"
+DASH_TOOLS = ["Bash(pace diary show *)", "Bash(pace diary set checkin.weight_days *)",
+              "Bash(pace diary set checkin.gear *)", "Bash(pace diary set units *)",
+              "Bash(pace requests apply *)", "Bash(pace export *)", "Bash(jq -c *)",
+              "Read", "Artifact", "ArtifactData"]
 
 DESCRIPTION = (
     "Use when the user talks about their running or other training, their Garmin data (runs, sleep, "
@@ -76,7 +81,7 @@ def _mentions(text: str, name: str) -> bool:
 
 
 def test_files_exist_ascii_frontmatter() -> None:
-    for p in FILES:
+    for p in (*FILES, DASH):
         text = p.read_text(encoding="utf-8")
         assert text.isascii(), f"{p.name} has non-ASCII: {[c for c in text if not c.isascii()][:5]}"
     skill = SKILL.read_text()
@@ -112,7 +117,7 @@ def _span_errors(span: str, cmds: dict[str, dict]) -> list[str]:
 def test_pace_spans_resolve() -> None:
     cmds = _commands()
     assert not (ALLOWED.keys() & cmds.keys()), "allowlisted command now in the schema: drop it from ALLOWED"
-    bad = [f"{p.name}: {e}" for p in FILES for span in _spans(p.read_text()) for e in _span_errors(span, cmds)]
+    bad = [f"{p.parent.name}/{p.name}: {e}" for p in (*FILES, DASH) for span in _spans(p.read_text()) for e in _span_errors(span, cmds)]
     assert not bad, "\n".join(bad)
 
 
@@ -232,3 +237,87 @@ def test_requests_flow() -> None:
     writes = " ".join(_section(skill, "## Writes").split())
     assert "`pace requests apply`" in writes and "press" in writes
     assert "dashboard.md, Requests" in " ".join(_section(skill, "## Session start").split())
+
+
+def _frontmatter(text: str) -> dict[str, str | list[str]]:
+    """Flat YAML frontmatter: `key: value` lines and `key:` followed by `  - item` lines."""
+    assert text.startswith("---\n"), "no frontmatter"
+    head = text[4:text.index("\n---\n")]
+    fm: dict[str, str | list[str]] = {}
+    key = ""
+    for line in head.splitlines():
+        if line.startswith("  - "):
+            items = fm[key]
+            assert isinstance(items, list), f"{key}: list item under a scalar"
+            items.append(line[4:])
+        else:
+            key, _, value = line.partition(":")
+            fm[key] = value.strip() or []
+    return fm
+
+
+def _body_lines(text: str) -> list[str]:
+    """The lines after the closing `---` of the frontmatter (one sentence per line)."""
+    return text.split("\n---\n", 1)[1].splitlines()
+
+
+def _line_with(lines: list[str], *words: str) -> str:
+    """The first line holding every word; fails the test when there is none."""
+    hit = next((ln for ln in lines if all(w in ln for w in words)), None)
+    assert hit is not None, f"no line with {words}"
+    return hit
+
+
+def test_dash_frontmatter() -> None:
+    fm = _frontmatter(DASH.read_text())
+    assert fm["name"] == "dash"
+    assert fm["context"] == "fork" and fm["background"] == "false" and fm["model"] == "haiku"
+    assert fm["allowed-tools"] == DASH_TOOLS
+    assert "disable-model-invocation" not in fm
+    assert "/dash" in fm["description"]
+    assert ": " not in fm["description"] and " #" not in fm["description"], "breaks YAML"
+
+
+def test_dash_tools_resolve() -> None:
+    names = set(_commands())
+    for tool in DASH_TOOLS:
+        if tool.startswith("Bash(pace "):
+            assert _resolve(tool[5:-3], names), tool
+
+
+def test_dash_flow() -> None:
+    text = DASH.read_text()
+    lines = _body_lines(text)
+    flat = " ".join(" ".join(lines).split())
+    for heading in ("## Requests", "## Settings", "## Refresh"):
+        assert heading in DASHBOARD.read_text() and f"dashboard.md, {heading[3:]}" in flat, heading
+    apply_at = lines.index(_line_with(lines, "pace requests apply -"))
+    assert apply_at < lines.index(_line_with(lines, "pace export"))
+    deletes = _line_with(lines, "delete", "`applied`")
+    assert "`refused`" in deletes and "`failed`" in deletes and "no `id`" in deletes
+    conflict = _line_with(lines, "conflict", "settings-pending")
+    assert "drop it" in conflict and "3 tries" in conflict
+    assert "skip" in _line_with(lines, "export fails")
+    assert "Generated" in _line_with(lines, "jq -c")
+    assert "5-minute timeout" in _line_with(lines, "pace requests apply -")
+    assert "whole dashboard" in _line_with(lines, "Artifact `delete`", "`path`")
+    assert "keep `settings-pending`" in _line_with(lines, "`pace diary set` call fails")
+    assert "letters, digits, spaces and `. : + _ -`" in _line_with(lines, "`shoe.set`", "`weight.add`")
+    for phrase in ("pinned", "nothing pending go on to step 4", "this file wins", "verbatim", "page check",
+                   "never ask", "auth_required", "0-90", "single-quoted", "never Read the bundle",
+                   "Do not read `../pace/SKILL.md`"):
+        assert phrase in flat, phrase
+    assert len(text.splitlines()) <= 70
+
+
+def test_frontmatter_parser() -> None:
+    fm = _frontmatter("---\nname: x\nallowed-tools:\n  - Read\n  - Bash(pace export *)\nmodel: haiku\n---\nbody\n")
+    assert fm == {"name": "x", "allowed-tools": ["Read", "Bash(pace export *)"], "model": "haiku"}
+
+
+def test_dash_documented() -> None:
+    readme = " ".join((ROOT / "README.md").read_text().split())
+    assert "/dash" in readme and "/loop" in readme and "optional" in readme
+    assert "/dash" in " ".join(_section(DASHBOARD.read_text(), "## Unattended runs").split())
+    assert "pace requests apply -" in _section(DASHBOARD.read_text(), "## Requests")
+    assert "`delete` without `path` deletes the whole dashboard" in _section(DASHBOARD.read_text(), "## Refresh")
