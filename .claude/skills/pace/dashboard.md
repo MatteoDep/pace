@@ -30,6 +30,7 @@ Steps, exactly:
    For each dataset with that `source.url`, one `update` in a single `batch`, pinned to that dataset's `version`: `{"source": {"url": "<new>"}, "updated": {"at": "<at>", "by": "pace coach"}}`.
    `<at>` is the value of the `meta` entry labelled `Generated` in the bundle file (the `path` in the summary); for a dataset whose section in that file is stale, it is the section's `meta.generated` instead, so old rows never show as fresh.
 4. Keep the asset you just replaced, since a page open during the refresh may still fetch it; delete the older bundles (Artifact `list` with `scope: "assets"`, then delete each `application/json` asset that is neither the new one nor the replaced one; never touch assets of other types).
+   Each delete passes `url` and `path` (the asset id): a `delete` without `path` deletes the whole dashboard.
 5. ArtifactData `list` on collection `data/users/me`, once: a `check` with `failed` means the page broke; fix it now. No `check` means nobody has the page open or it passed; move on, never loop.
 6. Write the current settings (Settings below).
 

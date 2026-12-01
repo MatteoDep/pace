@@ -302,7 +302,7 @@ def test_dash_flow() -> None:
     assert "5-minute timeout" in _line_with(lines, "pace requests apply -")
     assert "whole dashboard" in _line_with(lines, "Artifact `delete`", "`path`")
     assert "keep `settings-pending`" in _line_with(lines, "`pace diary set` call fails")
-    assert "letters, digits" in _line_with(lines, "`shoe.set`", "`weight.add`")
+    assert "letters, digits, spaces and `. : + _ -`" in _line_with(lines, "`shoe.set`", "`weight.add`")
     for phrase in ("pinned", "nothing pending go on to step 4", "this file wins", "verbatim", "page check",
                    "never ask", "auth_required", "0-90", "single-quoted", "never Read the bundle",
                    "Do not read `../pace/SKILL.md`"):
@@ -320,3 +320,4 @@ def test_dash_documented() -> None:
     assert "/dash" in readme and "/loop" in readme and "optional" in readme
     assert "/dash" in " ".join(_section(DASHBOARD.read_text(), "## Unattended runs").split())
     assert "pace requests apply -" in _section(DASHBOARD.read_text(), "## Requests")
+    assert "`delete` without `path` deletes the whole dashboard" in _section(DASHBOARD.read_text(), "## Refresh")

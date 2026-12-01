@@ -229,3 +229,4 @@ The branch review (fable) found no critical defect; fixed:
 - A batch conflict names one entry at a time: up to 3 tries, dropping or re-pinning each, then a reply that the refresh did not land.
 - Minor: no pin for a `settings-current` that does not exist yet; "do not read `../pace/SKILL.md`"; a test that the description stays valid YAML; tests for each fix, each checked by breaking the skill text.
 - Kept: saving the documents with `out_dir` and building the list with `jq` (the saved files carry neither id nor version, so it adds steps); `units` defaults to metric in `settings-current` (a coach session derives it from Garmin).
+- Scoped re-review (sonnet): all six closed; then fixed its minors: the reasons in the conflict rule, `settings-current` keeps a field whose set failed, the asset-delete warning also in dashboard.md (coach sessions follow it), and the exact character list in the test.

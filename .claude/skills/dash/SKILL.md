@@ -41,13 +41,13 @@ A request document goes into the list only when its `op` is `shoe.set`, `effort.
    - One ArtifactData batch that deletes the request documents whose result is `applied` or `refused`, each pinned to the version read; a `failed` result, or a result with no `id`, keeps its document.
 5. In parallel: upload the bundle (`path` in the export summary) per dashboard.md, Refresh; and run `jq -c '{generated: (.meta[] | select(.label == "Generated") | .value), sections: (.datasets | map_values(.meta.generated))}' PATH` for the bundle's `Generated` time and each section's time (never Read the bundle, it is large).
 6. In parallel:
-   - One ArtifactData batch, every entry pinned to the version read: the dataset updates per dashboard.md, Refresh; the `data/settings-pending` delete when one was read; the `data/settings-current` set with the settings after step 3 (defaults 7, false, metric) and `at` set to `Generated` (no pin when step 2 found no such document).
+   - One ArtifactData batch, every entry pinned to the version read: the dataset updates per dashboard.md, Refresh; the `data/settings-pending` delete when one was read; the `data/settings-current` set with the settings in force after step 3 (a field whose `pace diary set` failed keeps its value from step 1; defaults 7, false, metric) and `at` set to `Generated` (no pin when step 2 found no such document).
    - Delete the older bundles per dashboard.md, Refresh: one Artifact `delete` per bundle, always with `url` and `path` (the asset id), because a `delete` without `path` deletes the whole dashboard.
    - The page check: ArtifactData list `data/users/me` once; a `check` with `failed` means the page broke, so say so and that a coach session must fix it.
 
 ## Conflicts and errors
 
-A pin conflict writes nothing and names one entry: drop it if it is a `settings-pending` or request delete (the page added a press, which the next run applies), or re-read and re-pin it if it is a dataset or `settings-current` document, then send the batch again, up to 3 tries in all; after that, say in the reply that the refresh did not land.
+A pin conflict writes nothing and names one entry: drop it if it is the `settings-pending` delete (the page saved a newer press, which the next run applies) or a request delete (the next run deletes it as already applied), or re-read and re-pin it if it is a dataset or `settings-current` document, then send the batch again, up to 3 tries in all; after that, say in the reply which batch did not land.
 If the export fails, skip steps 5 and 6: the settings stay pending, and the next run applies the same values again and clears them.
 `auth_required` from the apply stops the run with no deletes; from the export, it skips steps 5 and 6.
 Either way the reply is "Garmin login expired: run `pace auth login` in a terminal".
