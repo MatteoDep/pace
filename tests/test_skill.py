@@ -1,5 +1,6 @@
 """Drift tests: the coaching skill must match `pace schema` as built."""
 
+import os
 import re
 from pathlib import Path
 
@@ -7,13 +8,13 @@ from pace.commands.schema import build_schema
 from pace.diary import PROFILE_KEYS, WEIGHT_DAYS_DEFAULT
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_DIR = ROOT / ".claude" / "skills" / "pace"
+SKILL_DIR = ROOT / "pace" / "skills" / "pace"
 SKILL = SKILL_DIR / "SKILL.md"
 REF = SKILL_DIR / "reference.md"
 COACHING = SKILL_DIR / "coaching.md"
 DASHBOARD = SKILL_DIR / "dashboard.md"
 FILES = (SKILL, REF, COACHING, DASHBOARD)
-DASH = ROOT / ".claude" / "skills" / "dash" / "SKILL.md"
+DASH = ROOT / "pace" / "skills" / "dash" / "SKILL.md"
 DASH_TOOLS = ["Bash(pace diary show *)", "Bash(pace diary set checkin.weight_days *)",
               "Bash(pace diary set checkin.gear *)", "Bash(pace diary set units *)",
               "Bash(pace requests apply *)", "Bash(pace export *)", "Bash(jq -c *)",
@@ -321,3 +322,14 @@ def test_dash_documented() -> None:
     assert "/dash" in " ".join(_section(DASHBOARD.read_text(), "## Unattended runs").split())
     assert "pace requests apply -" in _section(DASHBOARD.read_text(), "## Requests")
     assert "`delete` without `path` deletes the whole dashboard" in _section(DASHBOARD.read_text(), "## Refresh")
+
+
+def test_repo_skills_link_to_the_package():
+    link = ROOT / ".claude" / "skills"
+    assert link.is_symlink() and os.readlink(link) == "../pace/skills"
+    assert (link / "pace" / "SKILL.md").is_file() and (link / "dash" / "SKILL.md").is_file()
+
+
+def test_template_starts_the_coach_except_for_dash():
+    text = (ROOT / "pace" / "templates" / "athlete-claude.md").read_text()
+    assert "invoke the `pace` skill and follow its Session start" in text and "`/dash`" in text
