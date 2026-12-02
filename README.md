@@ -19,8 +19,9 @@ claude
 
 `pace init` makes `~/training` your athlete folder.
 It holds your data (`.pace/`), your Garmin login (`.pace/garmin`), the coach skills (`.claude/skills/`) and a `CLAUDE.md` that starts the coach.
-`pace auth login` asks for your Garmin email, password and MFA code, and it is a step for you, not for the coach.
-Once `claude` is running in the folder, say hi and the coach takes you through intake.
+`pace auth login` asks for your Garmin email, password and MFA code.
+Run it yourself; the coach never does.
+When `claude` starts in the folder, say hi and the coach runs your intake.
 
 One folder holds one athlete.
 Commands find the folder by walking up from the current directory, so run `pace` and `claude` from inside it.
@@ -32,7 +33,7 @@ Outside any athlete folder, pace uses `~/.pace` and `~/.garminconnect`.
 uv tool upgrade pace-cli
 ```
 
-The next time you start the coach in your folder, it offers to run `pace init` to refresh the copied skills.
+When you next start the coach in your folder, it offers to run `pace init` to refresh the copied skills.
 `pace init` replaces the `pace` and `dash` skills when they differ from the installed version and leaves your other skills and your `CLAUDE.md` alone.
 
 ### Moving to a new machine
@@ -138,7 +139,7 @@ Output contract: `docs/CONTRACT.md`.
 
 The skills live in `pace/skills/` and ship in the wheel.
 This repo's `.claude/skills` is a symlink to `../pace/skills`, so the skills load in Claude Code sessions started here.
-Athlete folders get copies from `pace init`, not links.
+`pace init` copies them into athlete folders; it never links them.
 The `pace` skill loads when you talk about training or your Garmin data.
 
 `/dash` is optional.
