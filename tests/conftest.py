@@ -1,8 +1,11 @@
-"""Suite-wide guard: no test may read or write the real $PACE_HOME/fit (FIT cache and no_rr.json)."""
+"""Suite-wide guards: no test may read or write the real $PACE_HOME/fit (FIT cache and no_rr.json),
+nor adopt (move) the real home's data."""
+
+from pathlib import Path
 
 import pytest
 
-from pace import api, config, fit
+from pace import api, config, fit, initfolder
 
 REAL_PACE_HOME = config.PACE_HOME
 _fit_dir = fit.fit_dir
@@ -17,6 +20,21 @@ def guarded_fit_dir():
 @pytest.fixture(autouse=True)
 def _no_real_fit_dir(monkeypatch):
     monkeypatch.setattr(fit, "fit_dir", guarded_fit_dir)
+
+
+REAL_HOME = Path.home().resolve()
+_adopt = initfolder._adopt
+
+
+def guarded_adopt(home, data_dir):
+    if Path(home).resolve() == REAL_HOME:
+        raise AssertionError("test reached pace init --adopt on the real home: pass home= inside tmp_path")
+    return _adopt(home, data_dir)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_adopt(monkeypatch):
+    monkeypatch.setattr(initfolder, "_adopt", guarded_adopt)
 
 
 @pytest.fixture(autouse=True)

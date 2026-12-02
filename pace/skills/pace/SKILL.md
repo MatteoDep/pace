@@ -155,6 +155,7 @@ Zones records: `pace zones add` records what the user reported (a lab test) and 
 A lab entry changes the zones: show the new zones right after it.
 `pace zones estimate` and `pace zones analyze` also write locally without `--save` (estimates log, max HR, alpha1 memory); that needs no yes.
 `pace zones remove` only on the user's request.
+`pace init` with no DIR refreshes this folder's pace and dash skills: offer it and run it on the user's yes; `pace init DIR --adopt` is the user's own step, never run it.
 Use `--dry-run` when unsure a write is right (for example a DSL translation); show a summary, not raw JSON.
 Writes are not idempotent: after an ambiguous failure, check with the matching read (`pace workout list`, `pace log weight list`, `pace workout calendar`) before retrying.
 After a workout or plan push, record it: `pace diary add --kind plan -- <what was pushed, for which dates>`.

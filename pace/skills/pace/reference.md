@@ -51,6 +51,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | gear | `pace gear unlink` | id | (G) Unlink a gear item from an activity. |
 | goal | `pace goal list` | none | Which Garmin goals are active? |
 | goal | `pace goal personal-records` | none | What are my personal records? |
+| init | `pace init` | none | (L) Create or refresh an athlete folder; with no DIR it refreshes the skills, offered when `pace auth status` says `skills_current` false. `--adopt` (move the default data in) is the user's own step. |
 | load | `pace load` | week | How much did I train per week and day (km, D+, hours), actual vs planned, with the rolling 7-day sum? |
 | log | `pace log weight list` | date | When did I last weigh in, and what were the values? |
 | log | `pace log weight add` | none | (G) Record a weigh-in. |

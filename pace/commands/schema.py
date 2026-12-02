@@ -77,7 +77,7 @@ WRITES: dict[str, Any] = {
                    "requests apply skips a request its applied log ($PACE_HOME/requests-applied.jsonl) holds as applied, "
                    "and adds no weigh-in when the day already has a manual one within 100 g.",
     "confirm": "agents must show the planned Garmin write and get an explicit yes before calling; "
-               "local_write commands (diary, plan edits, zones) are outside this rule; the coaching skill decides when to ask about them. "
+               "local_write commands (diary, plan edits, zones, init) are outside this rule; the coaching skill decides when to ask about them. "
                "Exception: requests apply runs the requests the athlete pressed on the private dashboard page, which showed "
                "the planned write before the press, so the press is the yes.",
 }
@@ -199,6 +199,7 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
     {"name": "load", "help": "Weekly and daily training load (km, elev_m, hours): actual, planned, projected and a rolling 7-day sum, from Garmin activities and the plan. --export PATH writes dashboard rows (both sports; --sport is bad_args) and returns data = {path, rows}; --rows returns those rows as data (not with --export or --sport). Default: 16 weeks back through the plan's last session (at most 26 weeks ahead).", "keyed": "week", "args": [], "flags": ["--weeks", "--weeks-ahead", "--sport", "--export", "--rows", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
     {"name": "chart", "help": "Render a PNG chart (1200 x 675 px) and return data = {path, kind, range, summary}. KIND: volume (weekly bars and rolling 7-day line; week-ranged like `load`: --weeks, --weeks-ahead; --metric km|elev|hours, --sport running|all), plan (sessions by status and unplanned activities; day-ranged: --from, --to, --past, --ahead; default 14 days back, 14 ahead), recovery (resting HR, its 7-day mean, HRV when recorded; day-ranged, default 90 back through today), sleep (stacked sleep stages per night, score when recorded; day-ranged, default 90 back through today), weight (weigh-ins and their 7-day mean; day-ranged, default 90 back through today), intensity (HR-zone time against planned intensity per ISO week; day-ranged, default 56 back and 14 ahead snapped to whole ISO weeks, --sport running|all) or activity ID (pace or speed, heart rate and elevation over distance; positional activity ID, no range flags). Health kinds stop at today even when --to is later. A flag the kind does not use is bad_args. Default path $PACE_HOME/charts/<name>.png; --out must end in .png.", "keyed": "none", "args": ["KIND", "[ID]"], "flags": ["--weeks", "--weeks-ahead", "--from", "--to", "--past", "--ahead", "--metric", "--sport", "--out", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
     {"name": "export", "help": "Run the dashboard recipe ($PACE_HOME/dashboard/recipe.json, else the built-in default recipe) in one process within a call and time budget (--max-calls, --max-seconds; cache hits are free), and write the bundle file (--out, default $PACE_HOME/dashboard/bundle.json, replaced atomically). data is a summary: path, recipe, bytes, calls, seconds and per dataset rows, calls, stale, reason, error {code, message}, day_errors, errors. A dataset that fails keeps the previous bundle's rows, marked stale; auth_required writes nothing. --check validates the recipe without network calls; --init writes the default recipe for editing (refused when the file exists, and with --check).", "keyed": "none", "args": [], "flags": ["--recipe", "--out", "--max-calls", "--max-seconds", "--check", "--init"], "default_fields": [], "series": [], "ttl_s": 0},
+    {"name": "init", "help": "Create or refresh an athlete folder: DIR/.pace (this athlete's data and Garmin login), CLAUDE.md (kept when present) and the coach skills pace and dash in DIR/.claude/skills (replaced when they differ from the installed pace; other skills are left alone). Without DIR, refreshes the athlete folder the current directory is in. --adopt moves the default data (~/.pace) and login (~/.garminconnect) into the folder; a human step, never run by the coach. data = {folder, created, skills: written|refreshed|unchanged, claude_md: written|kept, adopted, left_behind}.", "keyed": "none", "args": ["[DIR]"], "flags": ["--adopt"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan new", "help": "Start a new plan; the current one is archived to $PACE_HOME/plans/.", "keyed": "none", "args": [], "flags": ["--name", "--goal", "--event-date"], "required_flags": ["--name"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan show", "help": "Plan meta, all blocks and the sessions in the range (default: 7 days back, 28 ahead).", "keyed": "none", "args": [], "flags": ["--from", "--to", "--past", "--ahead"], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "plan status", "help": "Planned vs done for a range (default: 7 days back, 7 ahead): sessions matched to Garmin activities (derived status done, modified, missed, unconfirmed, rest), unplanned activities, totals. Effort (RPE, feel) costs one Garmin call per activity, cached one day; --no-effort skips it.", "keyed": "date", "args": [], "flags": ["--from", "--to", "--past", "--ahead", "--no-effort", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
@@ -279,6 +280,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
                    "load": "Weekly and daily training load.",
                    "chart": "PNG charts: volume, plan, recovery, sleep, weight, intensity, activity.",
                    "export": "Dashboard export: run the recipe of read commands and write the bundle file.",
+                   "init": "Athlete folders: create or refresh one; adopt the default data.",
                    "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed.",
                    "zones": "Lactate thresholds and zones: estimate from history, analyze field tests, record, accept (local file); push to the watch."},
         "commands": commands,
@@ -294,6 +296,9 @@ def build_schema(group: str | None) -> dict[str, Any]:
                      "max_attempts": preq.MAX_ATTEMPTS, "max_failing_days": preq.MAX_FAILING_DAYS,
                      "max_calls": preq.MAX_CALLS, "max_seconds": preq.MAX_SECONDS,
                      "refused_codes": list(preq.REFUSED_CODES), "statuses": list(preq.STATUSES)},
+        "folder": {"data_dir": ".pace", "marker": ".pace/folder.json", "token_store": ".pace/garmin",
+                   "rule": "the nearest athlete folder at or above the current directory; PACE_HOME and GARMINTOKENS win when set; no folder: ~/.pace and ~/.garminconnect",
+                   "managed_skills": ["pace", "dash"]},
         "workout_dsl": DSL_REFERENCE,
         "writes": WRITES,
         "diary": {"path": "$PACE_HOME/diary.json", "kinds": KINDS, "profile_keys": PROFILE_KEYS,
@@ -326,7 +331,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
 
 def schema(group: str | None = typer.Argument(None, help="Restrict to one group.")) -> None:
     """Machine-readable manifest of every command, flag, unit and error code."""
-    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "requests", "zones"}
+    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "zones"}
     if group is not None and group not in known:
         fail("schema", PaceError("bad_args", f"Unknown group {group!r}. Groups: {', '.join(sorted(known))}."))
 

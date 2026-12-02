@@ -1,0 +1,327 @@
+"""`pace init`: create, refresh and adopt athlete folders. HOME, cwd and env always point into tmp_path."""
+
+import fcntl
+import json
+import os
+import shutil
+from datetime import date
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from pace import initfolder
+from pace.cli import app
+from pace.envelope import PaceError
+from pace.folder import find_folder
+from pace.initfolder import init_folder, skills_current
+
+runner = CliRunner()
+
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ROOT / "pace" / "skills"
+TEMPLATE = (ROOT / "pace" / "templates" / "athlete-claude.md").read_text()
+
+
+def _init(tmp_path: Path, target: Path | None, cwd: Path | None = None) -> dict:
+    return init_folder(target, False, cwd=cwd or tmp_path, home=tmp_path / "h", env={})
+
+
+def _snapshot(root: Path) -> dict[str, bytes | str | None]:
+    """Every path under root: a symlink's target, a file's bytes, or None for a directory."""
+    return {str(p.relative_to(root)): f"-> {p.readlink()}" if p.is_symlink() else p.read_bytes() if p.is_file() else None
+            for p in sorted(root.rglob("*"))}
+
+
+def _home_data(tmp_path: Path) -> Path:
+    """A home with default data (two lock files, one nested) and a synthetic Garmin login."""
+    h = tmp_path / "h"
+    data = h / ".pace"
+    (data / "dashboard").mkdir(parents=True)
+    (data / "fit").mkdir()
+    (data / "diary.json").write_text('{"entries": []}')
+    (data / "plan.json").write_text("{}")
+    (data / "dashboard" / "recipe.json").write_text("{}")
+    (data / "diary.json.lock").touch()
+    (data / "fit" / "no_rr.json.lock").touch()
+    (h / ".garminconnect").mkdir()
+    (h / ".garminconnect" / "oauth1_token.json").write_text('{"synthetic": 1}')
+    return h
+
+
+def test_new_folder_layout(tmp_path):
+    ath = tmp_path / "ath"
+    r = _init(tmp_path, ath)
+    assert r == {"folder": str(ath), "created": True, "skills": "written", "claude_md": "written",
+                 "adopted": None, "left_behind": []}
+    assert (ath / ".pace").stat().st_mode & 0o777 == 0o700
+    assert not (ath / ".pace" / "garmin").exists()
+    assert (ath / ".pace" / ".gitignore").read_text().split() == ["garmin/", "cache.db*", "*.lock", "*.tmp"]
+    marker = json.loads((ath / ".pace" / "folder.json").read_text())
+    assert list(marker) == ["created"] and date.fromisoformat(marker["created"])
+    assert (ath / "CLAUDE.md").read_text() == TEMPLATE
+    assert skills_current(ath) is True and find_folder(ath) == ath
+
+
+def test_second_run_keeps_claude_md_and_changes_nothing(tmp_path):
+    ath = tmp_path / "ath"
+    _init(tmp_path, ath)
+    (ath / "CLAUDE.md").write_text("my own notes\n")
+    before = _snapshot(ath)
+    r = _init(tmp_path, ath)
+    assert (r["created"], r["skills"], r["claude_md"]) == (False, "unchanged", "kept")
+    assert (ath / "CLAUDE.md").read_text() == "my own notes\n"
+    assert _snapshot(ath) == before
+
+
+def test_refresh_from_inside_restores_edited_skills_and_spares_other_skills(tmp_path):
+    ath = tmp_path / "ath"
+    _init(tmp_path, ath)
+    skills = ath / ".claude" / "skills"
+    (skills / "pace" / "SKILL.md").write_text("edited\n")
+    (skills / "pace" / "extra.md").write_text("extra\n")
+    (skills / "mine").mkdir()
+    (skills / "mine" / "SKILL.md").write_text("mine\n")
+    (ath / "notes").mkdir()
+    assert skills_current(ath) is False
+    r = _init(tmp_path, None, cwd=ath / "notes")
+    assert (r["folder"], r["created"], r["skills"]) == (str(ath), False, "refreshed")
+    assert not (skills / "pace" / "extra.md").exists()
+    assert (skills / "mine" / "SKILL.md").read_text() == "mine\n"
+    assert skills_current(ath) is True
+
+
+def test_skills_current_ignores_dot_names_and_pycache_but_not_extra_files(tmp_path):
+    ath = tmp_path / "ath"
+    _init(tmp_path, ath)
+    pace_skill = ath / ".claude" / "skills" / "pace"
+    (pace_skill / ".DS_Store").write_text("x")
+    (pace_skill / "__pycache__").mkdir()
+    (pace_skill / "__pycache__" / "x.pyc").write_text("x")
+    assert skills_current(ath) is True
+    (pace_skill / "notes.md").write_text("x")
+    assert skills_current(ath) is False
+    (pace_skill / "notes.md").unlink()
+    (pace_skill / "reference.md").unlink()
+    assert skills_current(ath) is False
+
+
+@pytest.mark.parametrize("level", [".claude", ".claude/skills", ".claude/skills/pace"])
+def test_symlinked_skills_dir_is_replaced_not_followed(tmp_path, level):
+    elsewhere = tmp_path / "elsewhere"
+    below = elsewhere / Path(".claude/skills/pace").relative_to(level)  # the pace skill as seen through the link
+    below.mkdir(parents=True)
+    (below / "SKILL.md").write_text("sentinel")
+    ath = tmp_path / "ath"
+    (ath / level).parent.mkdir(parents=True)
+    (ath / level).symlink_to(elsewhere)  # absolute link, as in ~/training
+    before = _snapshot(elsewhere)
+    assert _init(tmp_path, ath)["skills"] == "refreshed"
+    assert not (ath / level).is_symlink() and (ath / level).is_dir()
+    assert skills_current(ath) is True
+    assert (below / "SKILL.md").read_text() == "sentinel" and _snapshot(elsewhere) == before
+
+
+def test_link_to_identical_skills_is_still_replaced(tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(SKILLS, elsewhere)
+    ath = tmp_path / "ath"
+    (ath / ".claude").mkdir(parents=True)
+    (ath / ".claude" / "skills").symlink_to(elsewhere)  # the ~/training case: a link into the repo
+    before = _snapshot(elsewhere)
+    assert skills_current(ath) is False
+    assert _init(tmp_path, ath)["skills"] == "refreshed"
+    assert not (ath / ".claude" / "skills").is_symlink() and skills_current(ath) is True
+    assert _snapshot(elsewhere) == before
+
+
+def test_dangling_claude_md_link_is_kept(tmp_path):
+    ath = tmp_path / "ath"
+    (ath / ".pace").mkdir(parents=True)
+    (ath / "CLAUDE.md").symlink_to(tmp_path / "missing.md")
+    (ath / ".pace" / ".gitignore").symlink_to(tmp_path / "missing-gitignore")
+    assert _init(tmp_path, ath)["claude_md"] == "kept"
+    assert not (tmp_path / "missing.md").exists() and not (tmp_path / "missing-gitignore").exists()
+    assert (ath / "CLAUDE.md").is_symlink() and (ath / ".pace" / ".gitignore").is_symlink()
+
+
+REFUSALS = ["outside_a_folder", "home", "home_ancestor", "root", "file", "inside_a_folder", "pace_symlink",
+            "adopt_inside_source", "found_folder_is_home", "found_folder_pace_symlink"]
+
+
+@pytest.mark.parametrize("case", REFUSALS)
+def test_refusals_write_nothing(tmp_path, case):
+    h = tmp_path / "h"
+    (h / ".pace").mkdir(parents=True)
+    (h / ".pace" / "diary.json").write_text("{}")
+    (tmp_path / "file.txt").write_text("x")
+    other = tmp_path / "other"
+    (other / ".pace").mkdir(parents=True)
+    (other / ".pace" / "folder.json").write_text("{}")
+    linked = tmp_path / "linked"
+    (tmp_path / "elsewhere").mkdir()
+    (tmp_path / "elsewhere" / "folder.json").write_text("{}")
+    linked.mkdir()
+    (linked / ".pace").symlink_to(tmp_path / "elsewhere")
+    if case == "found_folder_is_home":
+        (h / ".pace" / "folder.json").write_text("{}")
+    target, adopt, cwd = {
+        "outside_a_folder": (None, False, tmp_path),
+        "home": (h, False, tmp_path),
+        "home_ancestor": (tmp_path, False, tmp_path),
+        "root": (Path("/"), False, tmp_path),
+        "file": (tmp_path / "file.txt", False, tmp_path),
+        "inside_a_folder": (other / "sub", False, tmp_path),
+        "pace_symlink": (linked, False, tmp_path),
+        "adopt_inside_source": (h / ".pace" / "ath", True, tmp_path),
+        "found_folder_is_home": (None, False, h / "notes"),
+        "found_folder_pace_symlink": (None, False, linked),
+    }[case]
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(target, adopt, cwd=cwd, home=h, env={})
+    assert err.value.code == "bad_args"
+    assert _snapshot(tmp_path) == before
+
+
+def test_adopt_moves_data_and_login(tmp_path):
+    h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"]
+    assert (ath / ".pace" / "diary.json").read_text() == '{"entries": []}'
+    assert (ath / ".pace" / "dashboard" / "recipe.json").exists()
+    assert (ath / ".pace" / "garmin" / "oauth1_token.json").read_text() == '{"synthetic": 1}'
+    assert not list((ath / ".pace").rglob("*.lock"))
+    assert not (h / ".pace").exists() and not (h / ".garminconnect").exists()
+    assert r["left_behind"] == []
+
+
+def test_adopt_drops_nested_lock_files_and_keeps_their_neighbours(tmp_path):
+    h = _home_data(tmp_path)
+    deep = h / ".pace" / "dashboard" / "state"
+    deep.mkdir()
+    (deep / "bundle.json").write_text("{}")
+    (deep / "bundle.json.lock").touch()
+    ath = tmp_path / "ath"
+    init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert (ath / ".pace" / "dashboard" / "state" / "bundle.json").read_text() == "{}"
+    assert (ath / ".pace" / "fit").is_dir()
+    assert sorted(str(p.relative_to(ath)) for p in ath.rglob("*.lock")) == []
+
+
+@pytest.mark.parametrize("case", ["PACE_HOME", "GARMINTOKENS", "nothing_to_adopt", "folder_has_data"])
+def test_adopt_refusals(tmp_path, case):
+    if case == "nothing_to_adopt":  # only a lock file and an empty login directory
+        h = tmp_path / "h"
+        (h / ".pace").mkdir(parents=True)
+        (h / ".pace" / "diary.json.lock").touch()
+        (h / ".garminconnect").mkdir()
+    else:
+        h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    if case == "folder_has_data":
+        (ath / ".pace").mkdir(parents=True)
+        (ath / ".pace" / "diary.json").write_text("{}")
+    env = {case: str(tmp_path / "elsewhere")} if case in ("PACE_HOME", "GARMINTOKENS") else {}
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env=env)
+    assert err.value.code == "bad_args"
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", ["folder.json", ".gitignore", "garmin"])
+def test_adopt_refuses_names_the_folder_keeps_for_itself(tmp_path, name):
+    h = _home_data(tmp_path)
+    clash = h / ".pace" / name
+    if name == "garmin":  # a login under ~/.pace while ~/.garminconnect is moved too
+        clash.mkdir()
+        (clash / "oauth1_token.json").write_text('{"synthetic": 2}')
+    else:
+        clash.write_text("theirs\n")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and name in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_empty_login_dir_is_not_adopted(tmp_path):
+    h = _home_data(tmp_path)
+    (h / ".garminconnect" / "oauth1_token.json").unlink()
+    ath = tmp_path / "ath"
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert "garmin" not in r["adopted"] and not (ath / ".pace" / "garmin").exists()
+    assert not (h / ".garminconnect").exists() and r["left_behind"] == []
+
+
+@pytest.mark.parametrize("lock", ["diary.json.lock", "fit/no_rr.json.lock"])
+def test_adopt_refused_while_a_lock_is_held(tmp_path, lock):
+    h = _home_data(tmp_path)
+    before = _snapshot(h)
+    ath = tmp_path / "ath"
+    with (h / ".pace" / lock).open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        with pytest.raises(PaceError) as err:
+            init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and "busy" in err.value.message
+    assert _snapshot(h) == before
+    assert sorted(p.name for p in (ath / ".pace").iterdir()) == [".gitignore", "folder.json"]
+
+
+def test_adopt_reports_what_it_could_not_remove(tmp_path, monkeypatch):
+    h = _home_data(tmp_path)
+    real_rmdir = os.rmdir
+
+    def rmdir(path, *args, **kwargs):
+        if Path(path) == h / ".pace":
+            raise OSError("synthetic: still in use")
+        return real_rmdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(initfolder.os, "rmdir", rmdir)
+    monkeypatch.setattr(initfolder.shutil, "rmtree", lambda *a, **k: pytest.fail("rmtree called"))
+    r = init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert r["left_behind"] == [str(h / ".pace")]
+    assert not (h / ".garminconnect").exists()
+
+
+def test_adopt_failure_mid_move_names_what_moved(tmp_path, monkeypatch):
+    h = _home_data(tmp_path)
+    real_move = shutil.move
+
+    def move(src, dst):
+        if Path(src).name == "fit":
+            raise OSError("synthetic: disk full")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(initfolder.shutil, "move", move)
+    with pytest.raises(PaceError) as err:
+        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal"
+    assert "Already moved into" in err.value.message and "dashboard, diary.json." in err.value.message
+    assert (h / ".pace" / "fit").is_dir() and (h / ".pace" / "diary.json.lock").exists()
+
+
+def test_fresh_folder_is_not_logged_in(tmp_path, monkeypatch):
+    ath = tmp_path / "ath"
+    _init(tmp_path, ath)
+    monkeypatch.setattr("pace.config.TOKEN_STORE", ath / ".pace" / "garmin")
+    doc = json.loads(runner.invoke(app, ["auth", "status"]).stdout)
+    assert doc["ok"] and doc["data"]["logged_in"] is False
+
+
+def test_cli_init_envelope_and_tilde(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    monkeypatch.delenv("PACE_HOME", raising=False)
+    monkeypatch.delenv("GARMINTOKENS", raising=False)
+    monkeypatch.chdir(tmp_path)
+    res = runner.invoke(app, ["init", "~/ath"])
+    doc = json.loads(res.stdout)
+    assert res.exit_code == 0 and doc["ok"] and doc["command"] == "init"
+    assert doc["args"] == {"dir": "~/ath", "adopt": False}
+    assert doc["data"]["folder"] == str(tmp_path / "h" / "ath")
+    res = runner.invoke(app, ["init"])  # tmp_path is not inside an athlete folder
+    doc = json.loads(res.stdout)
+    assert res.exit_code == 2 and doc["error"]["code"] == "bad_args"
+    assert "pace init DIR" in doc["error"]["message"] and "pace init ." in doc["error"]["message"]
