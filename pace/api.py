@@ -135,7 +135,8 @@ async def _call(
             code = http_status(err)
             return False, None, _rejection(code, err) or classify_http(code, str(err))
         except FileNotFoundError:
-            return False, None, ApiError("auth_required", "No valid tokens. Run `pace auth login`.")
+            # No command here: the hint names it, with `cd <folder>` inside an athlete folder.
+            return False, None, ApiError("auth_required", "No valid tokens.")
         except GarminConnectAuthenticationError as err:
             return False, None, ApiError("auth_required", f"Auth issue: {err}")
         except GarminConnectConnectionError as err:
