@@ -324,6 +324,13 @@ def test_dash_documented() -> None:
     assert "`delete` without `path` deletes the whole dashboard" in _section(DASHBOARD.read_text(), "## Refresh")
 
 
+def test_readme_gets_a_new_person_started():
+    text = (ROOT / "README.md").read_text()
+    for phrase in ("uv tool install --python 3.14 git+https://github.com/MatteoDep/pace", "pace init ~/training",
+                   "pace init ~/training --adopt", "uv tool upgrade pace-cli", "Linux, macOS or WSL", "GARMINTOKENS"):
+        assert phrase in text, phrase
+
+
 def test_repo_skills_link_to_the_package():
     link = ROOT / ".claude" / "skills"
     assert link.is_symlink() and os.readlink(link) == "../pace/skills"

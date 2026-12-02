@@ -3,18 +3,68 @@
 Machine-first CLI for Garmin Connect, built to be driven by an LLM coach.
 Every invocation prints exactly one compact JSON envelope on stdout; humans are not the audience.
 
-## Install
+## Getting started
+
+You need [uv](https://docs.astral.sh/uv/) and [Claude Code](https://claude.com/claude-code) installed.
+Pace runs on Linux, macOS or WSL only, not native Windows.
+It needs Python 3.14, which uv fetches for you.
 
 ```bash
-uv sync
+uv tool install --python 3.14 git+https://github.com/MatteoDep/pace
+pace init ~/training
+cd ~/training
+pace auth login
+claude
 ```
+
+`pace init` makes `~/training` your athlete folder.
+It holds your data (`.pace/`), your Garmin login (`.pace/garmin`), the coach skills (`.claude/skills/`) and a `CLAUDE.md` that starts the coach.
+`pace auth login` asks for your Garmin email, password and MFA code, and it is a step for you, not for the coach.
+Once `claude` is running in the folder, say hi and the coach takes you through intake.
+
+One folder holds one athlete.
+Commands find the folder by walking up from the current directory, so run `pace` and `claude` from inside it.
+Outside any athlete folder, pace uses `~/.pace` and `~/.garminconnect`.
+
+### Upgrading
+
+```bash
+uv tool upgrade pace-cli
+```
+
+The next time you start the coach in your folder, it offers to run `pace init` to refresh the copied skills.
+`pace init` replaces the `pace` and `dash` skills when they differ from the installed version and leaves your other skills and your `CLAUDE.md` alone.
+
+### Moving to a new machine
+
+Copy the whole folder, install pace there, and run `pace auth login` again if `pace auth status` says you are logged out.
+The login in `.pace/garmin` is git-ignored by the folder's `.pace/.gitignore`, as are the cache and lock files.
+
+### Adopting existing data
+
+If you used pace before athlete folders, `~/.pace` and `~/.garminconnect` hold your data.
+Move it into a folder:
+
+```bash
+pace init ~/training --adopt
+```
+
+Stop any `/loop` session and other pace processes first.
+The check for a running pace process is best effort.
+`--adopt` refuses to run when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, or when the folder already holds data.
 
 ## Authenticate (human step)
 
 ```bash
-pace auth login      # interactive email/password + MFA; tokens cached in ~/.garminconnect
+pace auth login      # interactive email/password + MFA
 pace auth status     # {"ok":true,...,"data":{"logged_in":true,...}}
 ```
+
+Inside an athlete folder the login lives in `.pace/garmin`.
+Outside one it lives in `~/.garminconnect`.
+`GARMINTOKENS` overrides that path when set.
+`pace auth login` prints which folder it logs in for.
+`pace auth status` reports the `folder`, whether the folder's skills are current (`skills_current`) and the data directory in use (`pace_home`).
 
 An agent must never run `pace auth login`; it asks the user to.
 
@@ -79,44 +129,35 @@ The one exception is `pace requests apply`, where the athlete's press on the das
 A cold `pace zones estimate` takes up to about 4 minutes (the 40-call cap at 10 calls a minute); use a 10-minute shell timeout.
 A cold `pace export` with the default recipe took a little over 4 minutes (its time budget is 8); use a 10-minute shell timeout there too.
 `pace cache clear` does not clear `$PACE_HOME/fit/` (derived FIT data for the zones methods).
-The diary, the plan and the zones records are local files under `$PACE_HOME` (default `~/.pace`), not Garmin data; the confirmation rule covers Garmin writes only (`zones push` is the one zones command that writes to Garmin), and the coaching skill decides when to ask about local writes.
+The diary, the plan and the zones records are local files under `$PACE_HOME` (the athlete folder's `.pace`, else `~/.pace`), not Garmin data; the confirmation rule covers Garmin writes only (`zones push` is the one zones command that writes to Garmin), and the coaching skill decides when to ask about local writes.
 
 `pace chart` writes PNG charts (1200 x 675 px) to `$PACE_HOME/charts/` unless `--out` names a `.png` path; the envelope returns the path.
 Output contract: `docs/CONTRACT.md`.
 
 ## Claude Code skills
 
-The `pace` and `dash` skills load in Claude Code sessions started in this repo.
+The skills live in `pace/skills/` and ship in the wheel.
+This repo's `.claude/skills` is a symlink to `../pace/skills`, so the skills load in Claude Code sessions started here.
+Athlete folders get copies from `pace init`, not links.
 The `pace` skill loads when you talk about training or your Garmin data.
-To use the coach from any directory, link it into your user skills (optional):
 
-```bash
-ln -s "$PWD/.claude/skills/pace" ~/.claude/skills/pace
-```
-
-`/dash` applies the dashboard page's pending requests and settings and refreshes the dashboard, without a coach session.
+`/dash` is optional.
+It applies the dashboard page's pending requests and settings and refreshes the dashboard, without a coach session.
 It runs on Haiku in its own context and asks nothing, so it also works from a phone through Remote Control.
 `/loop 1h /dash` (any interval) runs it on a schedule while the session stays open and the computer awake.
 Each run costs a Haiku run, a short reply turn on the session's model and about 14 Garmin calls, even when nothing changed.
 That reply turn reads the whole session on the session's model, so for a long loop start a fresh session on a small model (`claude --model haiku`) and run the loop there.
 
-`pace` must be on PATH: this repo's `.venv/bin`, or a user-wide editable install pinned to the lock file:
-
-```bash
-uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/pace-constraints.txt
-uv tool install --python 3.14 --editable . -c /tmp/pace-constraints.txt
-```
-
-Without `--python 3.14` uv may pick a newer interpreter that some locked wheels do not support yet.
-The coach lives in `.claude/skills/pace/`: `SKILL.md` (always loaded) plus `reference.md`, `coaching.md` and `dashboard.md`, read when needed.
-`/dash` lives in `.claude/skills/dash/` and follows `dashboard.md`.
+The coach lives in `pace/skills/pace/`: `SKILL.md` (always loaded) plus `reference.md`, `coaching.md` and `dashboard.md`, read when needed.
+`/dash` lives in `pace/skills/dash/` and follows `dashboard.md`.
 `tests/test_skill.py` keeps every `pace ...` command and flag in both in sync with `pace schema`.
 
 ## Cache and config
 
-Responses are cached in `~/.pace/cache.db` (`PACE_HOME` overrides the directory).
+The data directory is the athlete folder's `.pace`, else `~/.pace`; `PACE_HOME` overrides it.
+Responses are cached in `cache.db` there.
 TTL for today's data is short (5 min wellness, 1 h training); yesterday 1 day; older 7 days.
-`~/.pace/config.toml`:
+`config.toml` in the same directory:
 
 ```toml
 [cache_ttl_overrides]
@@ -128,10 +169,27 @@ An override applies to today's TTL of one registry command (`<group>.<name>`); y
 
 ## Development
 
+Install for development with uv:
+
+```bash
+uv sync
+```
+
+To put the working tree's `pace` on PATH, use a user-wide editable install pinned to the lock file:
+
+```bash
+uv export --format requirements-txt --no-hashes --no-emit-project > /tmp/pace-constraints.txt
+uv tool install --python 3.14 --editable . -c /tmp/pace-constraints.txt
+```
+
+Without `--python 3.14` uv may pick a newer interpreter that some locked wheels do not support yet.
+
 ```bash
 .venv/bin/python -m pytest -q
 .venv/bin/python scripts/record_fixtures.py     # refresh tests/fixtures (needs login)
 ```
+
+`scripts/record_fixtures.py` needs a Garmin login, so run it from inside an athlete folder or with `GARMINTOKENS` set.
 
 `scripts/garmin_api_reference.py` is the upstream interactive demo, kept as a reference for method names and payload shapes.
 It is not part of the dependency set: running it needs `readchar` installed by hand (`.venv/bin/pip install readchar`).
