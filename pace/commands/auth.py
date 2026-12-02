@@ -4,6 +4,7 @@ import typer
 
 from pace import auth as auth_mod
 from pace import config
+from pace.initfolder import skills_current
 from pace.envelope import Result, run
 
 app = typer.Typer(no_args_is_help=True, help="Authentication and token management.")
@@ -14,8 +15,12 @@ def status() -> None:
     """Whether cached Garmin tokens exist."""
     async def work() -> Result:
         s = auth_mod.auth_status()
+        folder = config.FOLDER
         return Result({"logged_in": bool(s["authenticated"]), "token_store": str(s["token_path"]),
-                       "oauth2_expires_at": s["oauth2_expires_at"]})
+                       "oauth2_expires_at": s["oauth2_expires_at"],
+                       "folder": str(folder) if folder else None,
+                       "skills_current": skills_current(folder) if folder else None,
+                       "pace_home": str(config.PACE_HOME)})
 
     run("auth status", {}, work)
 
@@ -23,6 +28,10 @@ def status() -> None:
 @app.command("login")
 def login() -> None:
     """Interactive login with MFA. Meant to be run by a human in a terminal, not by an agent."""
+    if config.FOLDER:
+        typer.echo(f"Athlete folder: {config.FOLDER} (login stored at {config.TOKEN_STORE})")
+    else:
+        typer.echo(f"Not inside an athlete folder: the login goes to {config.TOKEN_STORE} (pace init DIR creates a folder).")
     client = auth_mod.init_api()
     if client is None:
         typer.echo("Login failed.", err=True)

@@ -122,7 +122,9 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "profile show", "help": "Name, profile and unit system.", "keyed": "none", "args": [], "flags": SHAPE_FLAGS,
      "default_fields": [], "series": [], "ttl_s": 604800},
-    {"name": "auth status", "help": "Whether tokens exist. If false, the USER must run `pace auth login`.", "keyed": "none",
+    {"name": "auth status", "help": "Whether tokens exist. data = {logged_in, token_store, oauth2_expires_at, folder (the athlete folder, or null),"
+     " skills_current (null outside a folder), pace_home (the data directory in use)}."
+     " If logged_in is false, the USER must run `pace auth login` in the athlete folder.", "keyed": "none",
      "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "auth logout", "help": "Delete cached tokens.", "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "cache stats", "help": "Cache entry count and size.", "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
