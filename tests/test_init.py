@@ -257,17 +257,22 @@ def test_empty_login_dir_is_not_adopted(tmp_path):
 
 
 @pytest.mark.parametrize("lock", ["diary.json.lock", "fit/no_rr.json.lock"])
-def test_adopt_refused_while_a_lock_is_held(tmp_path, lock):
+@pytest.mark.parametrize("existing", [False, True], ids=["new_folder", "existing_folder"])
+def test_adopt_refused_while_a_lock_is_held(tmp_path, lock, existing):
+    """Busy is checked before the first write: a marker would send every new pace process to an empty folder."""
     h = _home_data(tmp_path)
-    before = _snapshot(h)
     ath = tmp_path / "ath"
+    if existing:  # a folder that a run without the busy lock would change
+        _init(tmp_path, ath)
+        (ath / "CLAUDE.md").unlink()
+        (ath / ".claude" / "skills" / "pace" / "SKILL.md").write_text("edited\n")
+    before = _snapshot(tmp_path)
     with (h / ".pace" / lock).open("a") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         with pytest.raises(PaceError) as err:
             init_folder(ath, True, cwd=tmp_path, home=h, env={})
     assert err.value.code == "internal" and "busy" in err.value.message
-    assert _snapshot(h) == before
-    assert sorted(p.name for p in (ath / ".pace").iterdir()) == [".gitignore", "folder.json"]
+    assert _snapshot(tmp_path) == before
 
 
 def test_adopt_reports_what_it_could_not_remove(tmp_path, monkeypatch):

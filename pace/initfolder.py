@@ -1,15 +1,16 @@
 """`pace init`: create or refresh an athlete folder, and adopt the default data into it.
 
-Every refusal comes before the first write. Nothing is written through a symlink: the files are created
-with O_EXCL, a symlink in the skills path is unlinked (never its target), and adopt removes its source
-directories with rmdir only."""
+Every refusal comes before the first write, and so does the busy check of --adopt: its locks are held
+from then until init ends, so a busy adopt leaves no marker behind. Nothing is written through a symlink:
+the files are created with O_EXCL, a symlink in the skills path is unlinked (never its target), and adopt
+removes its source directories with rmdir only."""
 
 import fcntl
 import json
 import os
 import shutil
-from collections.abc import Mapping
-from contextlib import ExitStack
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import date
 from importlib import resources
 from pathlib import Path
@@ -138,32 +139,45 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> None:
                                     f"or for the login from {login}. Move it away and retry.")
 
 
-def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
-    """Move ~/.pace's entries and the ~/.garminconnect login into data_dir while holding every pace lock.
+def _locks(data: Path) -> list[Path]:
+    """Every lock file under ~/.pace (rglob, so fit/no_rr.json.lock too)."""
+    return sorted(p for p in data.rglob("*.lock") if p.is_file()) if data.is_dir() else []
 
-    Returns the moved names (`garmin` for the login) and the source directories that could not be removed."""
-    src_data, src_login = home / ".pace", home / ".garminconnect"
-    locks = sorted(p for p in src_data.rglob("*.lock") if p.is_file()) if src_data.is_dir() else []
-    moved: list[str] = []
+
+@contextmanager
+def _hold_locks(home: Path) -> Iterator[None]:
+    """Hold every ~/.pace lock for the block (best effort: pace locks only while writing).
+
+    A lock another process holds is busy before the block starts, so before anything is written."""
     with ExitStack() as held:
-        for lock in locks:
+        for lock in _locks(home / ".pace"):
             fh = held.enter_context(lock.open("rb"))
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise PaceError("internal", f"{lock} is busy", hint=BUSY_HINT) from None
-        entries, has_login = _sources(home)
-        moves = [(p, data_dir / p.name) for p in entries] + ([(src_login, data_dir / TOKENS_DIR)] if has_login else [])
-        for src, dst in moves:
-            try:
-                shutil.move(src, dst)
-            except OSError as exc:
-                raise PaceError("internal", f"Adopt stopped moving {src} to {dst}: {exc}. Already moved into "
-                                            f"{data_dir}: {', '.join(moved) or 'nothing'}.") from None
-            moved.append(dst.name)
-        for lock in locks:  # a nested lock file travelled with its directory
-            rel = lock.relative_to(src_data)
-            (data_dir / rel if len(rel.parts) > 1 else lock).unlink(missing_ok=True)
+        yield
+
+
+def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
+    """Move ~/.pace's entries and the ~/.garminconnect login into data_dir; the caller holds the locks.
+
+    Returns the moved names (`garmin` for the login) and the source directories that could not be removed."""
+    src_data, src_login = home / ".pace", home / ".garminconnect"
+    locks = _locks(src_data)
+    moved: list[str] = []
+    entries, has_login = _sources(home)
+    moves = [(p, data_dir / p.name) for p in entries] + ([(src_login, data_dir / TOKENS_DIR)] if has_login else [])
+    for src, dst in moves:
+        try:
+            shutil.move(src, dst)
+        except OSError as exc:
+            raise PaceError("internal", f"Adopt stopped moving {src} to {dst}: {exc}. Already moved into "
+                                        f"{data_dir}: {', '.join(moved) or 'nothing'}.") from None
+        moved.append(dst.name)
+    for lock in locks:  # a nested lock file travelled with its directory
+        rel = lock.relative_to(src_data)
+        (data_dir / rel if len(rel.parts) > 1 else lock).unlink(missing_ok=True)
     left_behind = []
     for src in (src_data, src_login):
         if src.exists() or src.is_symlink():
@@ -189,14 +203,15 @@ def init_folder(target: Path | None, adopt: bool, *, cwd: Path, home: Path,
     if adopt:
         _check_adopt(folder, home, env)
     data_dir = folder / DATA_DIR
-    folder.mkdir(parents=True, exist_ok=True)
-    data_dir.mkdir(exist_ok=True)
-    data_dir.chmod(0o700)  # mkdir's mode is cut by the umask
-    created = _write_new(data_dir / MARKER, (json.dumps({"created": date.today().isoformat()}) + "\n").encode())
-    _write_new(data_dir / ".gitignore", GITIGNORE.encode())
-    skills = _write_skills(folder)
-    template = (resources.files("pace") / "templates" / "athlete-claude.md").read_bytes()
-    claude_md = "written" if _write_new(folder / "CLAUDE.md", template) else "kept"
-    adopted, left_behind = _adopt(home, data_dir) if adopt else (None, [])
+    with _hold_locks(home) if adopt else nullcontext():
+        folder.mkdir(parents=True, exist_ok=True)
+        data_dir.mkdir(exist_ok=True)
+        data_dir.chmod(0o700)  # mkdir's mode is cut by the umask
+        created = _write_new(data_dir / MARKER, (json.dumps({"created": date.today().isoformat()}) + "\n").encode())
+        _write_new(data_dir / ".gitignore", GITIGNORE.encode())
+        skills = _write_skills(folder)
+        template = (resources.files("pace") / "templates" / "athlete-claude.md").read_bytes()
+        claude_md = "written" if _write_new(folder / "CLAUDE.md", template) else "kept"
+        adopted, left_behind = _adopt(home, data_dir) if adopt else (None, [])
     return {"folder": str(folder), "created": created, "skills": skills, "claude_md": claude_md,
             "adopted": adopted, "left_behind": left_behind}
