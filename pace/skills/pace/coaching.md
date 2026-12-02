@@ -134,7 +134,7 @@ Evidence: weak/expert opinion for F1; moderate for F2 pace, weak for F2 HR; mode
 On one 13-step ramp by one athlete (chest strap, artifacts 0.1 %), alpha1 did not fall with intensity: it was below 0.75 at the easiest steps and above 1.0 at 164-176 bpm, close to the step rate.
 On that ramp, its warm-up and its cool-down the dominant RR oscillation sat at the step frequency (|step rate - HR|), and alpha1 followed its period in beats (zones methods doc, section 6, observed, no published validation); pace now drops alpha1 windows whose RR power at the step frequency exceeds 0.25 (step interference).
 So H4 and F3 count only when their gates pass, and after two "not monotonic" runs or ramps in a row pace marks alpha1 unreliable: the estimate that sets the mark still shows H4 flagged `alpha1_unreliable` and does not combine it into LT1, later estimates skip it (`pace zones estimate --retry-h4` clears the mark).
-LT1 test choice: with no chest strap (per `devices`), F1; with a strap and alpha1 not marked unreliable by `pace zones show`, offer F1 or F3, each with its evidence grade (Field tests above); with alpha1 marked unreliable, F1.
+LT1 test choice, each test given with its evidence grade (Field tests above): with a chest strap (per `devices`) and alpha1 not marked unreliable by `pace zones show`, suggest F3 first, then one F1 at the ramp's LT1 HR (`pace zones analyze --test drift` compares the F1 with the newest F3 of the last 28 days and lowers the F1's confidence to low when they differ by more than 5 bpm); with no chest strap, or alpha1 marked unreliable, F1 alone.
 Evidence: weak/expert opinion (one athlete, one ramp).
 
 ### Zones, accept and retest

@@ -391,3 +391,13 @@ def test_intake_asks_for_devices():
 def test_dashboard_bundle_path_comes_from_export():
     text = DASHBOARD.read_text()
     assert "${PACE_HOME" not in text and "$HOME/.pace" not in text
+
+
+def test_lt1_test_choice_follows_the_methods_doc():
+    # zones methods doc 9a and 14.8: with a strap and alpha1 usable, F3 first, then one F1 at the ramp's LT1 HR;
+    # with no strap, or alpha1 marked unreliable, F1 alone
+    for f in (SKILL, COACHING):
+        text = f.read_text()
+        _line_with(text.splitlines(), "F3", "first", "F1", "at the ramp's LT1 HR", "no chest strap",
+                   "marked unreliable", "alone", "evidence grade")
+        assert "offer F1 or" not in text, f.name
