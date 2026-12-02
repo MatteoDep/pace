@@ -401,3 +401,14 @@ def test_lt1_test_choice_follows_the_methods_doc():
         _line_with(text.splitlines(), "F3", "first", "F1", "at the ramp's LT1 HR", "no chest strap",
                    "marked unreliable", "alone", "evidence grade")
         assert "offer F1 or" not in text, f.name
+
+
+def test_session_start_asks_about_the_folder_before_login_and_intake():
+    # folder null + empty diary (a repo session after --adopt, a new user outside a folder): the folder question
+    # replaces the login message, which would otherwise log into the default store; Intake comes after both
+    lines = _section(SKILL.read_text(), "## Session start").splitlines()
+    folder = lines.index(_line_with(lines, "`folder` is null", "diary is empty", "athlete folder"))
+    login = lines.index(_line_with(lines, "cd <folder> && pace auth login"))
+    intake = lines.index(_line_with(lines, "Empty data is normal", "Intake"))
+    assert folder < login < intake, (folder, login, intake)
+    assert "in place of the login message" in lines[folder]

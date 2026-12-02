@@ -26,6 +26,9 @@ Before anything else, run these two together (parallel shell calls):
     pace auth status
     pace diary show
 
+When `folder` is null and the diary is empty, ask first whether the user meant to work in an athlete folder, in place of the login message below, and stop: if so, they `cd` into it (or create one with `pace init DIR`) and start the session there.
+Only when they answer that they meant no folder does the session go on with the steps below (login message when needed, then Intake).
+
 Then, with D from the profile, these three together:
 
     pace diary show --kind feedback --since <D> --limit 200
@@ -37,8 +40,7 @@ Then, still before the run review and only when `dashboard.url` is set, apply th
 D is the date of the profile's `checkin.last`, but at most 21 days back; when `checkin.last` is unset, D is 7 days back.
 If `pace auth status` says no tokens or any call returns `auth_required`: send one message asking the user to run `cd <folder> && pace auth login` in their own terminal (interactive MFA; `folder` from `pace auth status`, quoted for the shell; plain `pace auth login` when it is null), and stop; never run it yourself, never wait for it.
 When `skills_current` is false, say once that pace was updated and offer to run `pace init` (Writes); the new skills load from the next session.
-When `folder` is null and the diary is empty, ask first whether the user meant to work in an athlete folder: if so, they start the session from that folder (`pace init DIR` creates one); otherwise go to Intake.
-Empty data is normal for a new user (no profile, no plan, no zones): go to Intake, do not treat it as an error.
+Empty data is normal for a new user (no profile, no plan, no zones): once the folder question and the login are settled, go to Intake; do not treat it as an error.
 
 Run review (every session start).
 Pending runs are the activities in the `plan status` days (matched `actual` and `unplanned`) dated D or later that no `feedback` entry references with `activity:<id>`.
