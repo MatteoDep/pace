@@ -174,7 +174,7 @@ If `uv lock` fails, stop and report; do not run `uv sync`.
 
 - [ ] **Step 5 (controller): Check the wheel's contents**
 
-Run, with `S=/tmp/claude-1000/-home-matteo-projects-trainscout/5e2299f2-690d-4292-a6b4-686228ede5b5/scratchpad/athlete-folders`:
+Run, with `S` set to a scratch directory:
 `uv build --no-config --wheel --out-dir "$S/wheel" && unzip -l "$S"/wheel/*.whl | grep -E "pace/(skills/(pace|dash)/SKILL.md|templates/athlete-claude.md)"`
 Expected: three lines.
 The install smoke test comes after Task 4 (see the last section).
@@ -510,3 +510,19 @@ git commit -m "docs: getting started with athlete folders"
 - [ ] After the user merges, with their go-ahead: stop any `/loop` session in `~/training`; run `pace init ~/training --adopt`; check `pace auth status` from `~/training` (`logged_in` true, `folder` `~/training`, `skills_current` true) and `pace diary show`.
   Check `pace zones show`: if it does not mark alpha1 unreliable, add a diary note recording that on one 13-step ramp alpha1 did not fall with intensity (step interference) and that the drift test is preferred for LT1, so the general F3-first rule does not change his coaching.
   Then set `devices` (Forerunner 55 without HRV status, sleep score or Garmin lactate threshold; chest strap on almost every run); start a coach session and run `/dash` once; update the memory note `coach-runs-in-training-folder`.
+
+## Execution notes (2026-12-02)
+
+Executed task by task with a fresh implementer and a task review each, then a whole-branch review on fable and one fix wave.
+Rulings made during execution:
+- Task 2: the controller ran the uv steps (`uv lock --no-config`, the wheel build) and committed them separately.
+- Task 5: the brand names in `ATHLETE_FACTS` carry word boundaries, since a bare "polar" matches "polarized".
+- Task 3: `pace init` got a line in SKILL.md `## Writes`, which `test_writes_section_complete` requires for every local-write command.
+- Task 3: extra refusals approved: for the folder found from cwd, for `folder.json`, `.gitignore` or `garmin` collisions in `~/.pace`; an empty `~/.garminconnect` is nothing to move; nested lock files are removed at the destination; the three written files use `open("xb")`.
+- Task 3: `--adopt` takes its locks right after the refusals and before the first write, so a busy lock leaves nothing behind.
+- Task 5: the LT1 test choice follows the zones methods doc (sections 9a and 14.8): ramp first, then one drift test at the ramp's LT1 HR, with a chest strap and alpha1 not marked unreliable; the drift test alone otherwise.
+- Task 5: the folder question comes before the login message at session start, so a session outside any folder never sends the user to the default login.
+- Final review fixes: `.pace` must be a real directory owned by the user (no symlink); `pace init` reports replaced links in `replaced_links`; a non-directory `.pace`, `.claude` or `.claude/skills` is refused before any write; adopt stops before overwriting or nesting and its error says how to finish by hand; the `auth_required` message leaves the command to the hint.
+- Deferred to a follow-up: resumable adopt, a warning when `PACE_HOME` or `GARMINTOKENS` overrides a folder during `pace init`, a hint when `~/.pace` holds data and `--adopt` was not given, the folder in every envelope, and smaller items from the reviews.
+
+Checks outside the suite: the built wheel installed in a scratch venv runs `pace init` and `pace auth status` correctly from a scratch HOME, and `uv tool upgrade pace-cli` picks up a new commit of a git install with an unchanged version.
