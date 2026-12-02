@@ -52,8 +52,8 @@ def _home_data(tmp_path: Path) -> Path:
 def test_new_folder_layout(tmp_path):
     ath = tmp_path / "ath"
     r = _init(tmp_path, ath)
-    assert r == {"folder": str(ath), "created": True, "skills": "written", "claude_md": "written",
-                 "adopted": None, "left_behind": []}
+    assert r == {"folder": str(ath), "created": True, "skills": "written", "replaced_links": [],
+                 "claude_md": "written", "adopted": None, "left_behind": []}
     assert (ath / ".pace").stat().st_mode & 0o777 == 0o700
     assert not (ath / ".pace" / "garmin").exists()
     assert (ath / ".pace" / ".gitignore").read_text().split() == ["garmin/", "cache.db*", "*.lock", "*.tmp"]
@@ -69,7 +69,7 @@ def test_second_run_keeps_claude_md_and_changes_nothing(tmp_path):
     (ath / "CLAUDE.md").write_text("my own notes\n")
     before = _snapshot(ath)
     r = _init(tmp_path, ath)
-    assert (r["created"], r["skills"], r["claude_md"]) == (False, "unchanged", "kept")
+    assert (r["created"], r["skills"], r["replaced_links"], r["claude_md"]) == (False, "unchanged", [], "kept")
     assert (ath / "CLAUDE.md").read_text() == "my own notes\n"
     assert _snapshot(ath) == before
 
@@ -85,7 +85,7 @@ def test_refresh_from_inside_restores_edited_skills_and_spares_other_skills(tmp_
     (ath / "notes").mkdir()
     assert skills_current(ath) is False
     r = _init(tmp_path, None, cwd=ath / "notes")
-    assert (r["folder"], r["created"], r["skills"]) == (str(ath), False, "refreshed")
+    assert (r["folder"], r["created"], r["skills"], r["replaced_links"]) == (str(ath), False, "refreshed", [])
     assert not (skills / "pace" / "extra.md").exists()
     assert (skills / "mine" / "SKILL.md").read_text() == "mine\n"
     assert skills_current(ath) is True
@@ -116,7 +116,8 @@ def test_symlinked_skills_dir_is_replaced_not_followed(tmp_path, level):
     (ath / level).parent.mkdir(parents=True)
     (ath / level).symlink_to(elsewhere)  # absolute link, as in ~/training
     before = _snapshot(elsewhere)
-    assert _init(tmp_path, ath)["skills"] == "refreshed"
+    r = _init(tmp_path, ath)
+    assert (r["skills"], r["replaced_links"]) == ("refreshed", [str(ath / level)])
     assert not (ath / level).is_symlink() and (ath / level).is_dir()
     assert skills_current(ath) is True
     assert (below / "SKILL.md").read_text() == "sentinel" and _snapshot(elsewhere) == before
@@ -130,7 +131,8 @@ def test_link_to_identical_skills_is_still_replaced(tmp_path):
     (ath / ".claude" / "skills").symlink_to(elsewhere)  # the ~/training case: a link into the repo
     before = _snapshot(elsewhere)
     assert skills_current(ath) is False
-    assert _init(tmp_path, ath)["skills"] == "refreshed"
+    r = _init(tmp_path, ath)
+    assert (r["skills"], r["replaced_links"]) == ("refreshed", [str(ath / ".claude" / "skills")])
     assert not (ath / ".claude" / "skills").is_symlink() and skills_current(ath) is True
     assert _snapshot(elsewhere) == before
 
@@ -143,6 +145,35 @@ def test_dangling_claude_md_link_is_kept(tmp_path):
     assert _init(tmp_path, ath)["claude_md"] == "kept"
     assert not (tmp_path / "missing.md").exists() and not (tmp_path / "missing-gitignore").exists()
     assert (ath / "CLAUDE.md").is_symlink() and (ath / ".pace" / ".gitignore").is_symlink()
+
+
+@pytest.mark.parametrize("level", [".pace", ".claude", ".claude/skills"])
+@pytest.mark.parametrize("kind", ["file", "fifo"])
+def test_non_directory_in_the_layout_is_refused_before_any_write(tmp_path, level, kind):
+    ath = tmp_path / "ath"
+    (ath / level).parent.mkdir(parents=True)
+    if kind == "file":
+        (ath / level).write_text("x")
+    else:
+        os.mkfifo(ath / level)
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        _init(tmp_path, ath)
+    assert err.value.code == "bad_args" and str(ath / level) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_file_seen_through_a_claude_link_is_not_refused(tmp_path):
+    """The `.claude` link is replaced, so what its target holds at `skills` does not matter."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "skills").write_text("not a directory")
+    ath = tmp_path / "ath"
+    ath.mkdir()
+    (ath / ".claude").symlink_to(elsewhere)
+    r = _init(tmp_path, ath)
+    assert r["replaced_links"] == [str(ath / ".claude")] and skills_current(ath) is True
+    assert (elsewhere / "skills").read_text() == "not a directory"
 
 
 REFUSALS = ["outside_a_folder", "home", "home_ancestor", "root", "file", "inside_a_folder", "pace_symlink",
@@ -301,11 +332,50 @@ def test_adopt_failure_mid_move_names_what_moved(tmp_path, monkeypatch):
         return real_move(src, dst)
 
     monkeypatch.setattr(initfolder.shutil, "move", move)
+    ath = tmp_path / "ath"
     with pytest.raises(PaceError) as err:
-        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
-    assert err.value.code == "internal"
-    assert "Already moved into" in err.value.message and "dashboard, diary.json." in err.value.message
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    msg, hint = err.value.message, err.value.hint or ""
+    assert err.value.code == "internal" and "disk full" in msg
+    assert f"Already moved into {ath / '.pace'}: dashboard, diary.json." in msg
+    assert f"Left in {h / '.pace'}: fit, plan.json." in msg  # lock files are not listed: they stay
+    assert f"Left in {h / '.garminconnect'}: oauth1_token.json." in msg
+    for step in (str(h / ".pace"), str(ath / ".pace"), str(h / ".garminconnect"), str(ath / ".pace" / "garmin"),
+                 "*.lock", "across filesystems", "partial copy"):
+        assert step in hint, step
     assert (h / ".pace" / "fit").is_dir() and (h / ".pace" / "diary.json.lock").exists()
+
+
+@pytest.mark.parametrize("name", ["diary.json", "fit", "garmin"])
+def test_adopt_stops_at_an_existing_destination(tmp_path, monkeypatch, name):
+    """An entry that appears in the folder after the checks stops the move: never overwritten, never nested into."""
+    h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    dst = ath / ".pace" / name
+    real_move = shutil.move
+
+    def move(src, to):
+        out = real_move(src, to)
+        if Path(src).name == "dashboard":  # the first move; another process writes into the folder meanwhile
+            if name == "diary.json":
+                dst.write_text("theirs")
+            else:
+                dst.mkdir()
+                (dst / "theirs.json").write_text("theirs")
+        return out
+
+    monkeypatch.setattr(initfolder.shutil, "move", move)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    msg = err.value.message
+    assert err.value.code == "internal" and "the destination already exists" in msg
+    left = {"diary.json": "diary.json, fit, plan.json", "fit": "fit, plan.json", "garmin": "nothing"}[name]
+    assert f"Left in {h / '.pace'}: {left}." in msg and f"Left in {h / '.garminconnect'}: oauth1_token.json." in msg
+    if name == "diary.json":
+        assert dst.read_text() == "theirs" and (h / ".pace" / name).read_text() == '{"entries": []}'
+    else:
+        assert sorted(p.name for p in dst.iterdir()) == ["theirs.json"]  # nothing moved into it
+        assert (h / ".garminconnect" if name == "garmin" else h / ".pace" / name).is_dir()
 
 
 def test_fresh_folder_is_not_logged_in(tmp_path, monkeypatch):

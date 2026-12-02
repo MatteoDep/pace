@@ -1,6 +1,7 @@
 """Athlete folder discovery: where data and the Garmin login live. Imports nothing from `pace`."""
 
 import os
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple
@@ -17,14 +18,17 @@ class Paths(NamedTuple):
 
 
 def _is_folder(d: Path) -> bool:
+    """`d/.pace` is a real directory (lstat: a planted link to one of our own folders does not count) that the
+    current user owns, and it holds the marker."""
     try:
-        return (d / DATA_DIR / MARKER).is_file() and (d / DATA_DIR).stat().st_uid == os.getuid()
+        st = (d / DATA_DIR).lstat()
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (d / DATA_DIR / MARKER).is_file()
     except OSError:
         return False
 
 
 def find_folder(start: Path) -> Path | None:
-    """Nearest directory at or above `start` holding an owned `.pace/folder.json`."""
+    """Nearest directory at or above `start` whose `.pace` is a real, owned directory holding `folder.json`."""
     for d in (start, *start.parents):
         if _is_folder(d):
             return d

@@ -35,6 +35,7 @@ uv tool upgrade pace-cli
 
 When you next start the coach in your folder, it offers to run `pace init` to refresh the copied skills.
 `pace init` replaces the `pace` and `dash` skills when they differ from the installed version and leaves your other skills and your `CLAUDE.md` alone.
+If `.claude` or `.claude/skills` is a symlink, `pace init` replaces the link with a real directory, so the skills and settings it pointed to are no longer in the folder (the target itself is untouched); the result lists such links in `replaced_links`.
 
 ### Moving to a new machine
 

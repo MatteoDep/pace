@@ -219,7 +219,7 @@ Only a day-view entry matching the weight just written (within 100 g) and attrib
 
 ## Athlete folders
 
-An athlete folder is a directory that holds `.pace/folder.json`, owned by the current user.
+An athlete folder is a directory whose `.pace` is a real directory (not a symlink), owned by the current user and holding `folder.json`.
 The nearest one at or above the current directory wins.
 Its data directory is `DIR/.pace` and its Garmin login is `DIR/.pace/garmin`.
 `PACE_HOME` and `GARMINTOKENS`, when set and non-empty, still win, each for its own path.
@@ -231,17 +231,21 @@ With no folder, the paths are `~/.pace` and `~/.garminconnect`.
 Creates or refreshes an athlete folder.
 It writes `DIR/.pace` (mode 0700) with the marker and a `.pace/.gitignore` that ignores `garmin/`, `cache.db*`, `*.lock` and `*.tmp`.
 It copies the `pace` and `dash` skills into `DIR/.claude/skills`, replacing them when they differ from the installed pace and leaving other skills alone.
+When `.claude`, `.claude/skills` or a managed skill directory is a symlink, it removes the link (never its target) and writes real directories, so whatever the link showed is no longer in the folder.
 It writes `CLAUDE.md` from a template and keeps an existing one.
 Without `DIR` it refreshes the folder the current directory is in; outside one that is an error, and `pace init .` creates a folder in the current directory.
 It never creates `.pace/garmin/`: `pace auth login` does.
 It refuses the home directory, an ancestor of home, a filesystem root, a file, a folder inside another athlete folder, and a symlinked `.pace`.
+It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`; every refusal comes before the first write.
 
 `--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
 It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data.
 It refuses as busy when another pace process holds a lock; the check is best effort, so stop any `/loop` session first.
 `--adopt` is a human step and the coach never runs it.
+When a move fails, or finds its destination already taken, adopt stops with `internal`: the message lists what moved and what is left in `~/.pace` and `~/.garminconnect`, and the hint gives the steps to finish by hand.
 
-`data` is `{folder, created, skills, claude_md, adopted, left_behind}`, where `skills` is `written`, `refreshed` or `unchanged`, and `claude_md` is `written` or `kept`.
+`data` is `{folder, created, skills, replaced_links, claude_md, adopted, left_behind}`, where `skills` is `written`, `refreshed` or `unchanged`, and `claude_md` is `written` or `kept`.
+`replaced_links` lists the absolute paths of the symlinks removed to write the skills (empty when there were none).
 
 ### `auth status` fields
 

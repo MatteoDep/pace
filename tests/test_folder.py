@@ -59,6 +59,16 @@ def test_folder_owned_by_another_user_is_ignored(tmp_path, monkeypatch):
     assert find_folder(ath) is None
 
 
+def test_symlinked_dot_pace_is_not_a_folder(tmp_path):
+    """A `.pace` link planted in a shared directory and pointing at one of our own folders passes the uid check
+    of its target: only a real directory counts, so the shared directory never becomes an athlete folder."""
+    ath = _folder(tmp_path / "ath")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / ".pace").symlink_to(ath / ".pace")
+    assert find_folder(shared) is None and find_folder(ath) == ath
+
+
 def test_process_started_in_a_subdirectory_uses_the_folder(tmp_path):
     ath = _folder(tmp_path / "ath")
     sub = ath / "notes"

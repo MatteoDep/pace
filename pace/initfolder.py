@@ -3,7 +3,7 @@
 Every refusal comes before the first write, and so does the busy check of --adopt: its locks are held
 from then until init ends, so a busy adopt leaves no marker behind. Nothing is written through a symlink:
 the files are created with O_EXCL, a symlink in the skills path is unlinked (never its target), and adopt
-removes its source directories with rmdir only."""
+never moves onto an existing entry and removes its source directories with rmdir only."""
 
 import fcntl
 import json
@@ -68,17 +68,21 @@ def _write_new(path: Path, data: bytes) -> bool:
     return True
 
 
-def _write_skills(folder: Path) -> str:
+def _write_skills(folder: Path) -> tuple[str, list[str]]:
+    """Copy the managed skills in. Returns written|refreshed|unchanged and the symlinks removed on the way
+    (`.claude`, `.claude/skills` or a managed skill; their targets are left alone)."""
     if skills_current(folder):
-        return "unchanged"
+        return "unchanged", []
     skills = folder / ".claude" / "skills"
     existed = any((skills / n).exists() for n in MANAGED)
-    for link in (folder / ".claude", skills):
+    replaced: list[str] = []
+    for link in (folder / ".claude", skills, *(skills / n for n in MANAGED)):  # outermost first
         if link.is_symlink():
             link.unlink()
+            replaced.append(str(link))
     for n in MANAGED:
         p = skills / n
-        if p.is_symlink() or p.is_file():
+        if p.is_file():
             p.unlink()
         elif p.is_dir():
             shutil.rmtree(p)
@@ -86,7 +90,7 @@ def _write_skills(folder: Path) -> str:
     with resources.as_file(resources.files("pace") / "skills") as pkg:
         for n in MANAGED:
             shutil.copytree(pkg / n, skills / n, ignore=shutil.ignore_patterns(".*", "__pycache__"))
-    return "refreshed" if existed else "written"
+    return ("refreshed" if existed else "written"), replaced
 
 
 def _sources(home: Path) -> tuple[list[Path], bool]:
@@ -116,6 +120,12 @@ def _check_target(folder: Path, home: Path, given: bool) -> None:
     if (folder / DATA_DIR).is_symlink():
         raise PaceError("bad_args", f"{folder / DATA_DIR} is a symlink; pace init never writes through one. "
                                     "Replace it with a real directory and retry.")
+    claude = folder / ".claude"
+    # a `.claude` or `.claude/skills` link is replaced later, so a link is no clash and nothing below one is either
+    for p in (folder / DATA_DIR, claude, *([] if claude.is_symlink() else [claude / "skills"])):
+        if not p.is_symlink() and p.exists() and not p.is_dir():
+            raise PaceError("bad_args", f"{p} exists and is not a directory; pace init needs a directory there. "
+                                        "Move it away and retry.")
 
 
 def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> None:
@@ -159,6 +169,30 @@ def _hold_locks(home: Path) -> Iterator[None]:
         yield
 
 
+def _names_in(d: Path, skip_locks: bool = False) -> str:
+    try:
+        names = sorted(p.name for p in d.iterdir() if not (skip_locks and _is_lock(p)))
+    except FileNotFoundError:
+        names = []
+    except OSError as exc:
+        return f"(could not list: {exc.strerror})"
+    return ", ".join(names) or "nothing"
+
+
+def _stopped(src: Path, dst: Path, reason: str, moved: list[str], home: Path, data_dir: Path) -> PaceError:
+    """The error of an adopt that stopped half way: what moved, what is left, and how to finish by hand."""
+    src_data, src_login = home / ".pace", home / ".garminconnect"
+    return PaceError(
+        "internal",
+        f"Adopt stopped moving {src} to {dst}: {reason}. Already moved into {data_dir}: "
+        f"{', '.join(moved) or 'nothing'}. Left in {src_data}: {_names_in(src_data, skip_locks=True)}. "
+        f"Left in {src_login}: {_names_in(src_login)}.",
+        hint=f"Finish by hand: move each entry left in {src_data}, except *.lock files, into {data_dir}, and "
+             f"{src_login}, when it still holds the login, to {data_dir / TOKENS_DIR}; then remove {src_data} (only "
+             f"lock files are left in it) and the emptied {src_login}. If {dst} exists, compare it with {src} before "
+             f"you move {src}: a move across filesystems copies, then deletes, so either may be a partial copy.")
+
+
 def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     """Move ~/.pace's entries and the ~/.garminconnect login into data_dir; the caller holds the locks.
 
@@ -169,11 +203,12 @@ def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     entries, has_login = _sources(home)
     moves = [(p, data_dir / p.name) for p in entries] + ([(src_login, data_dir / TOKENS_DIR)] if has_login else [])
     for src, dst in moves:
+        if dst.exists() or dst.is_symlink():  # made after the checks: shutil.move would overwrite it or move into it
+            raise _stopped(src, dst, "the destination already exists", moved, home, data_dir)
         try:
             shutil.move(src, dst)
         except OSError as exc:
-            raise PaceError("internal", f"Adopt stopped moving {src} to {dst}: {exc}. Already moved into "
-                                        f"{data_dir}: {', '.join(moved) or 'nothing'}.") from None
+            raise _stopped(src, dst, str(exc), moved, home, data_dir) from None
         moved.append(dst.name)
     for lock in locks:  # a nested lock file travelled with its directory
         rel = lock.relative_to(src_data)
@@ -209,9 +244,9 @@ def init_folder(target: Path | None, adopt: bool, *, cwd: Path, home: Path,
         data_dir.chmod(0o700)  # mkdir's mode is cut by the umask
         created = _write_new(data_dir / MARKER, (json.dumps({"created": date.today().isoformat()}) + "\n").encode())
         _write_new(data_dir / ".gitignore", GITIGNORE.encode())
-        skills = _write_skills(folder)
+        skills, replaced_links = _write_skills(folder)
         template = (resources.files("pace") / "templates" / "athlete-claude.md").read_bytes()
         claude_md = "written" if _write_new(folder / "CLAUDE.md", template) else "kept"
         adopted, left_behind = _adopt(home, data_dir) if adopt else (None, [])
-    return {"folder": str(folder), "created": created, "skills": skills, "claude_md": claude_md,
-            "adopted": adopted, "left_behind": left_behind}
+    return {"folder": str(folder), "created": created, "skills": skills, "replaced_links": replaced_links,
+            "claude_md": claude_md, "adopted": adopted, "left_behind": left_behind}
