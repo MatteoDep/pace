@@ -8,8 +8,10 @@ dependencies = [
     "click>=8.1",
     "fitdecode>=0.11.0",
     "garminconnect>=0.2.8",
+    "garth>=0.5",
     "matplotlib>=3.11.2",
     "pydantic>=2.12",
+    "requests>=2",
     "typer>=0.12",
 ]
 
