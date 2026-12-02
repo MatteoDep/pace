@@ -16,7 +16,6 @@ def _tmp_home(tmp_path, monkeypatch):
     monkeypatch.setattr("pace.config.CACHE_DB", tmp_path / "cache.db")
     monkeypatch.setattr("pace.config.CONFIG_FILE", tmp_path / "config.toml")
     monkeypatch.setattr("pace.config.TOKEN_STORE", tmp_path / "tokens")
-    monkeypatch.setattr("pace.auth.TOKEN_STORE", tmp_path / "tokens")
 
 
 def test_usage_error_is_bad_args_envelope(monkeypatch, capsys) -> None:

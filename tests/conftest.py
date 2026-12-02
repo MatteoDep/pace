@@ -19,6 +19,12 @@ def _no_real_fit_dir(monkeypatch):
     monkeypatch.setattr(fit, "fit_dir", guarded_fit_dir)
 
 
+@pytest.fixture(autouse=True)
+def _no_athlete_folder(monkeypatch):
+    """A clone living inside an athlete folder must not change what tests see."""
+    monkeypatch.setattr(config, "FOLDER", None)
+
+
 #: The real get_api, for tests that fake the Garmin class itself (the guard below replaces get_api).
 REAL_GET_API = api.get_api
 

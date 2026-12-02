@@ -3,6 +3,7 @@
 import typer
 
 from pace import auth as auth_mod
+from pace import config
 from pace.envelope import Result, run
 
 app = typer.Typer(no_args_is_help=True, help="Authentication and token management.")
@@ -26,7 +27,7 @@ def login() -> None:
     if client is None:
         typer.echo("Login failed.", err=True)
         raise typer.Exit(1)
-    typer.echo("Logged in. Tokens stored at " + str(auth_mod.TOKEN_STORE))
+    typer.echo("Logged in. Tokens stored at " + str(config.TOKEN_STORE))
 
 
 @app.command("logout")
