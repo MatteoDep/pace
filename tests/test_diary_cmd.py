@@ -126,3 +126,14 @@ def test_show_ref_filter() -> None:
     assert [e["text"] for e in doc["data"]["entries"]] == ["a"]
     res = runner.invoke(app, ["diary", "show", "--ref", "bogus"])
     assert res.exit_code == 2 and _doc(res)["error"]["code"] == "bad_args"
+
+
+def test_devices_is_a_profile_key() -> None:
+    doc = _run("set", "devices", "watch X; chest strap on most runs")
+    assert doc["ok"] and doc["data"]["profile"]["devices"] == "watch X; chest strap on most runs"
+    profile = _run("show")["data"]["profile"]
+    assert profile["devices"] == "watch X; chest strap on most runs"
+    assert profile["updated"] == date.today().isoformat()  # a coaching fact, not bookkeeping
+    schema = _doc(runner.invoke(app, ["schema", "diary"]))["data"]["diary"]
+    assert "devices" in schema["profile_keys"]
+    assert "devices" not in _run("unset", "devices")["data"]["profile"]

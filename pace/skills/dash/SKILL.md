@@ -50,7 +50,7 @@ A request document goes into the list only when its `op` is `shoe.set`, `effort.
 A pin conflict writes nothing and names one entry: drop it if it is the `settings-pending` delete (the page saved a newer press, which the next run applies) or a request delete (the next run deletes it as already applied), or re-read and re-pin it if it is a dataset or `settings-current` document, then send the batch again, up to 3 tries in all; after that, say in the reply which batch did not land.
 If the export fails, skip steps 5 and 6: the settings stay pending, and the next run applies the same values again and clears them.
 `auth_required` from the apply stops the run with no deletes; from the export, it skips steps 5 and 6.
-Either way the reply is "Garmin login expired: run `pace auth login` in a terminal".
+Either way the reply is "Garmin login expired: run `<command>` in a terminal", with `<command>` copied from the error's `hint` (`cd <folder> && pace auth login`, or plain `pace auth login` outside an athlete folder).
 `internal` with "busy" in the message from the apply: leave the requests for the next run and still refresh.
 Any other error: name it once in the reply, with its message.
 

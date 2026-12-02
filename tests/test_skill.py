@@ -333,3 +333,61 @@ def test_repo_skills_link_to_the_package():
 def test_template_starts_the_coach_except_for_dash():
     text = (ROOT / "pace" / "templates" / "athlete-claude.md").read_text()
     assert "invoke the `pace` skill and follow its Session start" in text and "`/dash`" in text
+
+
+# Device brand names as whole words: a bare "polar" matches "polarized", "venu" matches "venue".
+ATHLETE_FACTS = re.compile(r"(?i)\b(forerunner|fenix|epix|vivoactive|venu|instinct|enduro|coros|polar|suunto)\b|"
+                           r"this athlete|their ramp|2026-09-09")
+REPO = "https://github.com/MatteoDep/pace/blob/master/"
+
+
+def test_skills_hold_no_athlete_facts():
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        hits = [ln for ln in f.read_text().splitlines() if ATHLETE_FACTS.search(ln)]
+        assert not hits, (f.name, hits)
+
+
+def test_athlete_facts_pattern():
+    for text in ("a Forerunner 55", "Polar H10 strap", "on this athlete", "their ramp", "2026-09-09 ramp"):
+        assert ATHLETE_FACTS.search(text), text
+    for text in ("polarized and pyramidal", "the race venue", "instinctive", "Endurance score"):
+        assert not ATHLETE_FACTS.search(text), text
+
+
+def test_skills_need_no_repo_files():
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for ln in f.read_text().splitlines():
+            assert "CONTRACT.md" not in ln.replace(REPO + "docs/CONTRACT.md", ""), (f.name, ln)
+            assert "docs/superpowers" not in ln.replace(REPO + "docs/superpowers", ""), (f.name, ln)
+
+
+def test_repo_links_point_at_files():
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for url in re.findall(re.escape(REPO) + r"(\S+)", f.read_text()):
+            path = url.split("#")[0].rstrip(".,;)`")
+            assert (ROOT / path).is_file(), (f.name, path)
+
+
+def test_session_start_is_folder_aware():
+    lines = SKILL.read_text().splitlines()
+    assert _line_with(lines, "cd <folder> && pace auth login")
+    assert _line_with(lines, "skills_current", "pace init", "next session")
+    assert _line_with(lines, "`folder` is null", "athlete folder")
+    assert _line_with(lines, "--adopt", "never")
+
+
+def test_every_login_instruction_names_the_folder():
+    # every skill line telling the user to run `pace auth login` also names the folder or the error's hint
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for ln in f.read_text().splitlines():
+            if "auth login" in ln and "run" in ln:
+                assert "<folder>" in ln or "hint" in ln, (f.name, ln)
+
+
+def test_intake_asks_for_devices():
+    assert _line_with(SKILL.read_text().splitlines(), "pace device list", "devices", "chest strap")
+
+
+def test_dashboard_bundle_path_comes_from_export():
+    text = DASHBOARD.read_text()
+    assert "${PACE_HOME" not in text and "$HOME/.pace" not in text
