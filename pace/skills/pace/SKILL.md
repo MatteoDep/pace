@@ -39,7 +39,7 @@ With them, when the profile has `dashboard.url`, read the pending dashboard sett
 Then, still before the run review and only when `dashboard.url` is set, apply the dashboard requests (dashboard.md, Requests), so the review sees the new RPE, feel and shoes.
 D is the date of the profile's `checkin.last`, but at most 21 days back; when `checkin.last` is unset, D is 7 days back.
 If `pace auth status` says no tokens or any call returns `auth_required`: send one message asking the user to run `cd <folder> && pace auth login` in their own terminal (interactive MFA; `folder` from `pace auth status`, quoted for the shell; plain `pace auth login` when it is null), and stop; never run it yourself, never wait for it.
-When `skills_current` is false, say once that pace was updated and offer to run `pace init` (Writes); the new skills load from the next session.
+When `skills_current` is false, say once that the folder's coach files differ from the installed pace (after an upgrade or a local edit) and offer to run `pace init` (Writes), which overwrites local edits to them; the new skills load from the next session.
 Empty data is normal for a new user (no profile, no plan, no zones): once the folder question and the login are settled, go to Intake; do not treat it as an error.
 
 Run review (every session start).
