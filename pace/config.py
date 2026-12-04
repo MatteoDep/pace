@@ -7,10 +7,20 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-PACE_HOME = Path(os.getenv("PACE_HOME", "~/.pace")).expanduser()
+from pace import folder
+
+
+
+def _cwd() -> Path | None:
+    try:
+        return Path.cwd()
+    except OSError:
+        return None
+
+
+PACE_HOME, TOKEN_STORE, FOLDER = folder.resolve(os.environ, _cwd(), Path.home())
 CACHE_DB = PACE_HOME / "cache.db"
 CONFIG_FILE = PACE_HOME / "config.toml"
-TOKEN_STORE = Path(os.getenv("GARMINTOKENS", "~/.garminconnect")).expanduser()
 
 
 def ensure_home() -> None:

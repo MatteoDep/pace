@@ -14,7 +14,7 @@ from pace.envelope import PaceError
 KINDS = ("note", "plan", "recommendation", "feedback", "constraint", "injury", "decision")
 ACTIVE_KINDS = ("constraint", "injury")
 PROFILE_KEYS = ("goal", "event.name", "event.date", "availability", "background", "other_sports",
-                "strength", "preferences", "checkin.weight_days", "checkin.gear", "units",
+                "strength", "preferences", "devices", "checkin.weight_days", "checkin.gear", "units",
                 "checkin.last", "dashboard.url")
 SETTINGS_KEYS = ("checkin.weight_days", "checkin.gear", "units")  # coach settings; defaults apply when unset
 WEIGHT_DAYS_DEFAULT = 7

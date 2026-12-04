@@ -18,7 +18,6 @@ from garminconnect import (
     GarminConnectConnectionError,
 )
 from pace import config
-from pace.config import TOKEN_STORE
 from pace.httpstatus import http_status
 
 
@@ -80,7 +79,7 @@ def init_api() -> Garmin | None:
         raise TokenLoginError(_failed.code, _failed.message, _failed.http)
     try:
         garmin = Garmin()
-        garmin.login(str(TOKEN_STORE))
+        garmin.login(str(config.TOKEN_STORE))
         return garmin
     except (
         FileNotFoundError,
@@ -115,7 +114,7 @@ def init_api() -> Garmin | None:
                 except GarthException:
                     continue
 
-            garmin.garth.dump(str(TOKEN_STORE))
+            garmin.garth.dump(str(config.TOKEN_STORE))
             return garmin
 
         except GarminConnectAuthenticationError:

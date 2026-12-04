@@ -175,6 +175,16 @@ async def test_library_gear_not_found_is_not_found(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_missing_tokens_leave_the_login_command_to_the_hint(monkeypatch, tmp_path) -> None:
+    """The message names no command: inside an athlete folder only the hint has the right one (`cd <folder> && ...`)."""
+    _raising_api(monkeypatch, FileNotFoundError("oauth1_token.json"))
+    ok, _, err = await safe_call("get_activity", 1)
+    assert not ok and err == ApiError("auth_required", "No valid tokens.")
+    monkeypatch.setattr("pace.config.FOLDER", tmp_path / "ath")
+    assert f"cd {tmp_path / 'ath'} && pace auth login" in (PaceError.from_api(err).hint or "")
+
+
+@pytest.mark.asyncio
 async def test_connection_error_without_status_stays_network(monkeypatch) -> None:
     _raising_api(monkeypatch, GarminConnectConnectionError("boom"))
     ok, _, err = await safe_call("add_gear_to_activity", "u", 1)

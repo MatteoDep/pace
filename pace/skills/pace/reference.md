@@ -22,7 +22,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | activity | `pace activity effort` | id | (G) Set RPE (1-10) and/or feel on one activity. |
 | activity | `pace activity export` | id | Download one activity file (FIT, GPX, ...). |
 | activity | `pace activity export-range` | date | Download every activity in a range into a folder. |
-| auth | `pace auth status` | none | Are Garmin tokens present? If not, the user runs `pace auth login`. |
+| auth | `pace auth status` | none | Are Garmin tokens present, which athlete folder is in use (`folder`), and are its skills current (`skills_current`)? If not logged in, the user runs `cd <folder> && pace auth login` (plain `pace auth login` when `folder` is null). |
 | auth | `pace auth logout` | none | Delete the cached tokens. |
 | cache | `pace cache stats` | none | How big is the local cache? |
 | cache | `pace cache path` | none | Where is the cache database? |
@@ -51,6 +51,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | gear | `pace gear unlink` | id | (G) Unlink a gear item from an activity. |
 | goal | `pace goal list` | none | Which Garmin goals are active? |
 | goal | `pace goal personal-records` | none | What are my personal records? |
+| init | `pace init` | none | (L) Create or refresh an athlete folder; with no DIR it refreshes the skills, offered when `pace auth status` says `skills_current` false. `--adopt` (move the default data in) is the user's own step. |
 | load | `pace load` | week | How much did I train per week and day (km, D+, hours), actual vs planned, with the rolling 7-day sum? |
 | log | `pace log weight list` | date | When did I last weigh in, and what were the values? |
 | log | `pace log weight add` | none | (G) Record a weigh-in. |
@@ -84,7 +85,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | wellness | `pace wellness sleep` | date | Sleep of one night in detail (stages, overnight HR, respiration). |
 | wellness | `pace wellness summary` | date | Daily steps, calories, distance, floors, resting HR. |
 | wellness | `pace wellness hr` | date | Heart rate through the day. |
-| wellness | `pace wellness hrv` | date | Overnight HRV (absent on the Forerunner 55). |
+| wellness | `pace wellness hrv` | date | Overnight HRV (absent on watches without HRV status). |
 | wellness | `pace wellness stress` | date | Stress and body battery through the day. |
 | wellness | `pace wellness body-battery` | date | Body battery through the day. |
 | wellness | `pace wellness spo2` | date | Blood oxygen saturation. |

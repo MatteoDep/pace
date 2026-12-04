@@ -1,12 +1,12 @@
 # Dashboard
 
 The training load dashboard is one claude.ai artifact made from the Data type; its URL is the profile's `dashboard.url` (`pace diary show`).
-Its page reads one attached bundle, produced by `pace export` from the recipe `$PACE_HOME/dashboard/recipe.json` (or the shipped default): one section per dataset, at `answer.datasets["<id>"]`.
+Its page reads one attached bundle, produced by `pace export` from the recipe `dashboard/recipe.json` in the athlete's data directory (or the shipped default when that file is missing; `pace export --init` writes it and returns its path): one section per dataset, at `answer.datasets["<id>"]`.
 Each dataset of the artifact (`datasets/<id>`) points at the same uploaded bundle and reads its own section with a loader declared in the page script: `dash.loader("<id>", {description, fn: ({answer}) => ...})`.
 A section loader is `({answer}) => answer.datasets["<id>"].rows` (brackets, since an id may contain `-`); throw an `Error` when the section is missing, which fails that source only.
 A loader may use nothing from outside itself, since readers see its code.
 Dataset `load` keeps its calcs `weeks`, `days`, `thisweek` and `nextsession` and the page filters `metric` (`km`, `elev_m`, `hours`) and `sport` (`running`, `all`).
-`PACE_HOME` is often unset: the bundle is `${PACE_HOME:-$HOME/.pace}/dashboard/bundle.json`.
+The bundle file is the `path` in the `pace export` result; never build its path from `PACE_HOME`, which is usually unset.
 
 ## Create
 
@@ -23,7 +23,7 @@ When: at the end of a full check-in, and once after a batch of plan edits (not a
 Steps, exactly:
 1. `pace export`, with a 10-minute timeout: its time budget is 8 minutes and a cold run took over 4, so the default 2-minute tool timeout can kill it before it writes the bundle.
    Its summary lists per dataset `stale`, `reason` and `error` (`code`, `message`).
-   If it fails with `auth_required` (exit 3, no bundle written): stop, no refresh this time, and tell the athlete to log in again with `pace auth login` (you never run it).
+   If it fails with `auth_required` (exit 3, no bundle written): stop, no refresh this time, and tell the athlete to log in again with the command in the error's `hint` (`cd <folder> && pace auth login`; you never run it).
 2. Upload the bundle (`path` of the summary) to the artifact as an asset (`asset: true`); note the new `/_blob/<id>`.
 3. ArtifactData `list` the `datasets` collection.
    The previous bundle's `/_blob/<id>` is the `source.url` that the file datasets share in this listing, read before any update; matching on it skips the `settings_*` store datasets.
@@ -78,7 +78,7 @@ A result with no `id` comes from a document without a valid id: tell the athlete
 ## Add a view
 
 On the user's request only, never unprompted:
-1. `pace export --init` if `$PACE_HOME/dashboard/recipe.json` does not exist yet, then add a recipe line for the new data (CONTRACT.md, Export, Recipe).
+1. `pace export --init` writes the default recipe and returns its path, `dashboard/recipe.json` in the athlete's data directory (refused, with that path in the message, when the file exists); add a recipe line for the new data to that file (recipe format: https://github.com/MatteoDep/pace/blob/master/docs/CONTRACT.md#recipe).
 2. `pace export --check`, then `pace export` with a 10-minute timeout; read the new section's `stale` and row count in the summary.
 3. Run Refresh steps 2 to 4 so the new bundle is uploaded and the existing datasets point at it.
 4. Add the dataset `datasets/<id>` (file source on the new `/_blob/<id>`, loader `({answer}) => answer.datasets["<id>"].rows`) and the page section as in Change a view.
@@ -93,6 +93,6 @@ Read `check` once, and record a diary `note` with what changed and why.
 
 ## Unattended runs
 
-The unattended session (project 2) refreshes and applies requests only; it never creates or redesigns the dashboard.
+The unattended session refreshes and applies requests only; it never creates or redesigns the dashboard.
 `/dash` (`.claude/skills/dash`) runs Requests, Settings and Refresh alone on Haiku, typed or under `/loop`; it never edits the page, so a failed page check is reported for a coach session to fix.
 It needs permission for Bash `pace export` and `pace requests apply`, the Artifact asset upload and delete, and ArtifactData reads, batched dataset updates, sets and deletes on this artifact (the dataset documents, the settings documents and the request documents).

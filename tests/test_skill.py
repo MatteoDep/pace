@@ -1,5 +1,6 @@
 """Drift tests: the coaching skill must match `pace schema` as built."""
 
+import os
 import re
 from pathlib import Path
 
@@ -7,13 +8,13 @@ from pace.commands.schema import build_schema
 from pace.diary import PROFILE_KEYS, WEIGHT_DAYS_DEFAULT
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL_DIR = ROOT / ".claude" / "skills" / "pace"
+SKILL_DIR = ROOT / "pace" / "skills" / "pace"
 SKILL = SKILL_DIR / "SKILL.md"
 REF = SKILL_DIR / "reference.md"
 COACHING = SKILL_DIR / "coaching.md"
 DASHBOARD = SKILL_DIR / "dashboard.md"
 FILES = (SKILL, REF, COACHING, DASHBOARD)
-DASH = ROOT / ".claude" / "skills" / "dash" / "SKILL.md"
+DASH = ROOT / "pace" / "skills" / "dash" / "SKILL.md"
 DASH_TOOLS = ["Bash(pace diary show *)", "Bash(pace diary set checkin.weight_days *)",
               "Bash(pace diary set checkin.gear *)", "Bash(pace diary set units *)",
               "Bash(pace requests apply *)", "Bash(pace export *)", "Bash(jq -c *)",
@@ -321,3 +322,100 @@ def test_dash_documented() -> None:
     assert "/dash" in " ".join(_section(DASHBOARD.read_text(), "## Unattended runs").split())
     assert "pace requests apply -" in _section(DASHBOARD.read_text(), "## Requests")
     assert "`delete` without `path` deletes the whole dashboard" in _section(DASHBOARD.read_text(), "## Refresh")
+
+
+def test_readme_gets_a_new_person_started():
+    text = (ROOT / "README.md").read_text()
+    for phrase in ("uv tool install --python 3.14 git+https://github.com/MatteoDep/pace", "pace init ~/training",
+                   "pace init ~/training --adopt", "uv tool upgrade pace-cli", "Linux, macOS or WSL", "GARMINTOKENS"):
+        assert phrase in text, phrase
+
+
+def test_repo_skills_link_to_the_package():
+    link = ROOT / ".claude" / "skills"
+    assert link.is_symlink() and os.readlink(link) == "../pace/skills"
+    assert (link / "pace" / "SKILL.md").is_file() and (link / "dash" / "SKILL.md").is_file()
+
+
+def test_template_starts_the_coach_except_for_dash():
+    text = (ROOT / "pace" / "templates" / "athlete-claude.md").read_text()
+    assert "invoke the `pace` skill and follow its Session start" in text and "`/dash`" in text
+
+
+# Device brand names as whole words: a bare "polar" matches "polarized", "venu" matches "venue".
+ATHLETE_FACTS = re.compile(r"(?i)\b(forerunner|fenix|epix|vivoactive|venu|instinct|enduro|coros|polar|suunto)\b|"
+                           r"this athlete|their ramp|2026-09-09")
+REPO = "https://github.com/MatteoDep/pace/blob/master/"
+
+
+def test_skills_hold_no_athlete_facts():
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        hits = [ln for ln in f.read_text().splitlines() if ATHLETE_FACTS.search(ln)]
+        assert not hits, (f.name, hits)
+
+
+def test_athlete_facts_pattern():
+    for text in ("a Forerunner 55", "Polar H10 strap", "on this athlete", "their ramp", "2026-09-09 ramp"):
+        assert ATHLETE_FACTS.search(text), text
+    for text in ("polarized and pyramidal", "the race venue", "instinctive", "Endurance score"):
+        assert not ATHLETE_FACTS.search(text), text
+
+
+def test_skills_need_no_repo_files():
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for ln in f.read_text().splitlines():
+            assert "CONTRACT.md" not in ln.replace(REPO + "docs/CONTRACT.md", ""), (f.name, ln)
+            assert "docs/superpowers" not in ln.replace(REPO + "docs/superpowers", ""), (f.name, ln)
+
+
+def test_repo_links_point_at_files():
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for url in re.findall(re.escape(REPO) + r"(\S+)", f.read_text()):
+            path = url.split("#")[0].rstrip(".,;)`")
+            assert (ROOT / path).is_file(), (f.name, path)
+
+
+def test_session_start_is_folder_aware():
+    lines = SKILL.read_text().splitlines()
+    assert _line_with(lines, "cd <folder> && pace auth login")
+    assert _line_with(lines, "skills_current", "pace init", "next session")
+    assert _line_with(lines, "`folder` is null", "athlete folder")
+    assert _line_with(lines, "--adopt", "never")
+
+
+def test_every_login_instruction_names_the_folder():
+    # every skill line telling the user to run `pace auth login` also names the folder or the error's hint
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for ln in f.read_text().splitlines():
+            if "auth login" in ln and "run" in ln:
+                assert "<folder>" in ln or "hint" in ln, (f.name, ln)
+
+
+def test_intake_asks_for_devices():
+    assert _line_with(SKILL.read_text().splitlines(), "pace device list", "devices", "chest strap")
+
+
+def test_dashboard_bundle_path_comes_from_export():
+    text = DASHBOARD.read_text()
+    assert "${PACE_HOME" not in text and "$HOME/.pace" not in text
+
+
+def test_lt1_test_choice_follows_the_methods_doc():
+    # zones methods doc 9a and 14.8: with a strap and alpha1 usable, F3 first, then one F1 at the ramp's LT1 HR;
+    # with no strap, or alpha1 marked unreliable, F1 alone
+    for f in (SKILL, COACHING):
+        text = f.read_text()
+        _line_with(text.splitlines(), "F3", "first", "F1", "at the ramp's LT1 HR", "no chest strap",
+                   "marked unreliable", "alone", "evidence grade")
+        assert "offer F1 or" not in text, f.name
+
+
+def test_session_start_asks_about_the_folder_before_login_and_intake():
+    # folder null + empty diary (a repo session after --adopt, a new user outside a folder): the folder question
+    # replaces the login message, which would otherwise log into the default store; Intake comes after both
+    lines = _section(SKILL.read_text(), "## Session start").splitlines()
+    folder = lines.index(_line_with(lines, "`folder` is null", "diary is empty", "athlete folder"))
+    login = lines.index(_line_with(lines, "cd <folder> && pace auth login"))
+    intake = lines.index(_line_with(lines, "Empty data is normal", "Intake"))
+    assert folder < login < intake, (folder, login, intake)
+    assert "in place of the login message" in lines[folder]

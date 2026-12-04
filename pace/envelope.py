@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shlex
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -9,6 +10,7 @@ from typing import Any, NoReturn
 
 import typer
 
+from pace import config
 from pace.api import ApiError
 
 EXIT_CODES: dict[str, int] = {"bad_args": 2, "auth_required": 3, "rate_limited": 4}
@@ -49,6 +51,9 @@ class PaceError(Exception):
         self.message = message
         self.http = http
         self.hint = hint or HINTS.get(code)
+        if code == "auth_required" and not hint and config.FOLDER:
+            self.hint = (f"Ask the user to run `cd {shlex.quote(str(config.FOLDER))} && pace auth login`"
+                         " in their own terminal (interactive MFA). Do not run it yourself.")
 
     @classmethod
     def from_api(cls, err: ApiError) -> "PaceError":

@@ -217,6 +217,41 @@ Garmin marks an edited activity with a new `metadataDTO.lastUpdateDate` and `isO
 `gear link` added a second shoe without removing the first; `gear unlink` removed only the one named; both return a JSON body.
 Only a day-view entry matching the weight just written (within 100 g) and attributed to a manual source is accepted, so a scale sync on the same day cannot lend its id; when nothing matches, `id` is `null` and `log weight list` still has the answer.
 
+## Athlete folders
+
+An athlete folder is a directory whose `.pace` is a real directory (not a symlink), owned by the current user and holding `folder.json`.
+The nearest one at or above the current directory wins.
+Its data directory is `DIR/.pace` and its Garmin login is `DIR/.pace/garmin`.
+`PACE_HOME` and `GARMINTOKENS`, when set and non-empty, still win, each for its own path.
+With no folder, the paths are `~/.pace` and `~/.garminconnect`.
+`pace schema` reports the rule in its top-level `folder` block.
+
+### `pace init [DIR] [--adopt]`
+
+Creates or refreshes an athlete folder.
+It writes `DIR/.pace` (mode 0700) with the marker and a `.pace/.gitignore` that ignores `garmin/`, `cache.db*`, `*.lock` and `*.tmp`.
+It copies the `pace` and `dash` skills into `DIR/.claude/skills`, replacing them when they differ from the installed pace and leaving other skills alone.
+When `.claude`, `.claude/skills` or a managed skill directory is a symlink, it removes the link (never its target) and writes real directories, so whatever the link showed is no longer in the folder.
+It writes `CLAUDE.md` from a template and keeps an existing one.
+Without `DIR` it refreshes the folder the current directory is in; outside one that is an error, and `pace init .` creates a folder in the current directory.
+It never creates `.pace/garmin/`: `pace auth login` does.
+It refuses the home directory, an ancestor of home, a filesystem root, a file, a folder inside another athlete folder, and a symlinked `.pace`.
+It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`; every refusal comes before the first write.
+
+`--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
+It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data.
+It refuses as busy when another pace process holds a lock; the check is best effort, so stop any `/loop` session first.
+`--adopt` is a human step and the coach never runs it.
+When a move fails, or finds its destination already taken, adopt stops with `internal`: the message lists what moved and what is left in `~/.pace` and `~/.garminconnect`, and the hint gives the steps to finish by hand.
+
+`data` is `{folder, created, skills, replaced_links, claude_md, adopted, left_behind}`, where `skills` is `written`, `refreshed` or `unchanged`, and `claude_md` is `written` or `kept`.
+`replaced_links` lists the absolute paths of the symlinks removed to write the skills (empty when there were none).
+
+### `auth status` fields
+
+`pace auth status` adds `folder` (the athlete folder, or `null`), `skills_current` (whether the folder's copied skills match the installed pace; `null` outside a folder) and `pace_home` (the data directory in use).
+Inside a folder, the `auth_required` hint names `cd <folder> && pace auth login`.
+
 ## Diary
 
 `pace diary` is the coach's durable memory.
@@ -236,9 +271,10 @@ An entry is `{"id", "date", "kind", "text", "tags", "refs", "due", "resolved"}`:
 - `due`: ISO date or null; the date to look at the entry again.
 - `resolved`: ISO date or null; only `constraint` and `injury` entries can be resolved.
 
-Profile keys: `goal`, `event.name`, `event.date`, `availability`, `background`, `other_sports`, `strength`, `preferences`, `checkin.weight_days`, `checkin.gear`, `units`, `checkin.last`, `dashboard.url`.
+Profile keys: `goal`, `event.name`, `event.date`, `availability`, `background`, `other_sports`, `strength`, `preferences`, `checkin.weight_days`, `checkin.gear`, `units`, `checkin.last`, `dashboard.url`, `devices`.
 Any other key is `bad_args`.
 Values are non-empty text, with these rules:
+- `devices`: free text naming the athlete's watch and sensors, filled at intake.
 - `event.date`: a date, stored as ISO.
 - `checkin.weight_days`: integer 0 to 90, 0 = never ask (`diary.checkin_weight_days_range`); the default is 7 when unset (`diary.checkin_weight_days_default`).
 - `checkin.gear`: `true` or `false`, case-insensitive, stored as a JSON boolean; `false` when unset (`diary.checkin_gear_default`).
