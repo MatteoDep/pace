@@ -12,6 +12,7 @@ import typer
 
 from pace import config
 from pace.api import ApiError
+from pace.folder import adopt_target
 
 EXIT_CODES: dict[str, int] = {"bad_args": 2, "auth_required": 3, "rate_limited": 4}
 
@@ -100,6 +101,18 @@ def emit(doc: dict[str, Any]) -> None:
 def fail(command: str, err: PaceError) -> NoReturn:
     emit(error(command, err))
     raise typer.Exit(exit_code(err.code))
+
+
+def refuse_half_adopted(command: str) -> None:
+    """Fail when the data directory in use (the folder's .pace, or ~/.pace outside one) holds the journal of an
+    unfinished adopt: part of the data is on the other side, and a login or diary written now would clash with it
+    when the rest moves. The CLI calls it before every command but init and schema."""
+    if (target := adopt_target(config.PACE_HOME)) is None:
+        return
+    fail(command, PaceError("bad_args", f"An adopt into the athlete folder {target} did not finish, so its data and "
+                                        f"login are only partly there: run `pace init {shlex.quote(str(target))} "
+                                        "--adopt` to move the rest.",
+                            hint="Ask the user to run that in their own terminal. Do not run it yourself."))
 
 
 def run(command: str, args: dict[str, Any], work: Callable[[], Awaitable[Result]]) -> None:

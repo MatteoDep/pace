@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import shlex
 import shutil
 from datetime import date
 from pathlib import Path
@@ -13,7 +14,7 @@ from typer.testing import CliRunner
 from pace import initfolder
 from pace.cli import app
 from pace.envelope import PaceError
-from pace.folder import find_folder
+from pace.folder import adopt_pending, find_folder
 from pace.initfolder import init_folder, skills_current
 
 runner = CliRunner()
@@ -53,7 +54,7 @@ def test_new_folder_layout(tmp_path):
     ath = tmp_path / "ath"
     r = _init(tmp_path, ath)
     assert r == {"folder": str(ath), "created": True, "skills": "written", "replaced_links": [],
-                 "claude_md": "written", "adopted": None, "left_behind": []}
+                 "claude_md": "written", "adopted": None, "left_behind": [], "notes": []}
     assert (ath / ".pace").stat().st_mode & 0o777 == 0o700
     assert not (ath / ".pace" / "garmin").exists()
     assert (ath / ".pace" / ".gitignore").read_text().split() == ["garmin/", "cache.db*", "*.lock", "*.tmp"]
@@ -320,6 +321,7 @@ def test_adopt_reports_what_it_could_not_remove(tmp_path, monkeypatch):
     r = init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
     assert r["left_behind"] == [str(h / ".pace")]
     assert not (h / ".garminconnect").exists()
+    assert not adopt_pending(tmp_path / "ath")  # the data has moved: the journal goes even so
 
 
 def test_adopt_failure_mid_move_names_what_moved(tmp_path, monkeypatch):
@@ -337,11 +339,11 @@ def test_adopt_failure_mid_move_names_what_moved(tmp_path, monkeypatch):
         init_folder(ath, True, cwd=tmp_path, home=h, env={})
     msg, hint = err.value.message, err.value.hint or ""
     assert err.value.code == "internal" and "disk full" in msg
-    assert f"Already moved into {ath / '.pace'}: dashboard, diary.json." in msg
+    assert f"Moved into {ath / '.pace'} by this run: dashboard, diary.json." in msg
     assert f"Left in {h / '.pace'}: fit, plan.json." in msg  # lock files are not listed: they stay
     assert f"Left in {h / '.garminconnect'}: oauth1_token.json." in msg
     for step in (str(h / ".pace"), str(ath / ".pace"), str(h / ".garminconnect"), str(ath / ".pace" / "garmin"),
-                 "*.lock", "across filesystems", "partial copy"):
+                 "*.lock", "across filesystems", "partial copy", f"pace init {shlex.quote(str(ath))} --adopt"):
         assert step in hint, step
     assert (h / ".pace" / "fit").is_dir() and (h / ".pace" / "diary.json.lock").exists()
 
@@ -400,3 +402,247 @@ def test_cli_init_envelope_and_tilde(tmp_path, monkeypatch):
     doc = json.loads(res.stdout)
     assert res.exit_code == 2 and doc["error"]["code"] == "bad_args"
     assert "pace init DIR" in doc["error"]["message"] and "pace init ." in doc["error"]["message"]
+
+
+def _stop_at(monkeypatch, name: str):
+    """Make the move of the entry called `name` fail, as a full disk would; returns the real shutil.move."""
+    real_move = shutil.move
+
+    def move(src, dst):
+        if Path(src).name == name:
+            raise OSError("synthetic: disk full")
+        return real_move(src, dst)
+
+    monkeypatch.setattr(initfolder.shutil, "move", move)
+    return real_move
+
+
+def _stopped_adopt(tmp_path, monkeypatch, at: str = "fit") -> tuple[Path, Path, PaceError]:
+    """A home with default data and a folder whose adopt stopped at `at`; shutil.move is real again after."""
+    h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    real_move = _stop_at(monkeypatch, at)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    monkeypatch.setattr(initfolder.shutil, "move", real_move)
+    return h, ath, err.value
+
+
+@pytest.mark.parametrize(("at", "rest"), [
+    ("dashboard", ["dashboard", "diary.json", "fit", "garmin", "plan.json"]),
+    ("fit", ["fit", "garmin", "plan.json"]),
+    (".garminconnect", ["garmin"]),
+])
+def test_rerun_after_a_stop_moves_the_rest(tmp_path, monkeypatch, at, rest):
+    h, ath, err = _stopped_adopt(tmp_path, monkeypatch, at)
+    assert adopt_pending(ath)
+    assert json.loads((h / ".pace" / "adopting.json").read_text()) == {"folder": str(ath)}
+    assert f"pace init {shlex.quote(str(ath))} --adopt" in (err.hint or "")
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert r["created"] is False and r["adopted"] == rest and r["notes"] == []
+    assert not adopt_pending(ath) and not (ath / ".pace" / "adopting.json").exists()
+    assert not (h / ".pace").exists() and not (h / ".garminconnect").exists()
+    assert (ath / ".pace" / "diary.json").read_text() == '{"entries": []}'
+    assert (ath / ".pace" / "garmin" / "oauth1_token.json").read_text() == '{"synthetic": 1}'
+    assert (ath / ".pace" / "fit").is_dir() and (ath / ".pace" / "plan.json").read_text() == "{}"
+
+
+@pytest.mark.parametrize("kind", ["file", "dangling_symlink"])
+def test_rerun_refuses_an_entry_on_both_sides(tmp_path, monkeypatch, kind):
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    clash = ath / ".pace" / "plan.json"
+    if kind == "file":
+        clash.write_text("theirs")
+    else:
+        clash.symlink_to(tmp_path / "nowhere")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    msg = err.value.message
+    assert err.value.code == "bad_args" and "plan.json" in msg and "fit" not in msg
+    assert f"pace init {shlex.quote(str(ath))} --adopt" in msg
+    assert _snapshot(tmp_path) == before
+
+
+def test_rerun_after_finishing_by_hand_removes_the_journal(tmp_path, monkeypatch):
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    for name in ("fit", "plan.json"):
+        shutil.move(h / ".pace" / name, ath / ".pace" / name)
+    shutil.move(h / ".garminconnect", ath / ".pace" / "garmin")
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})  # only a lock file is left in ~/.pace
+    assert r["adopted"] == [] and r["left_behind"] == []
+    assert not adopt_pending(ath) and not (h / ".pace").exists()
+
+
+def test_rerun_is_busy_while_a_folder_lock_is_held(tmp_path, monkeypatch):
+    """After a stop the folder is live, so its own lock files count as busy too."""
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    lock = ath / ".pace" / "diary.json.lock"
+    lock.touch()
+    before = _snapshot(tmp_path)
+    with lock.open("a") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        with pytest.raises(PaceError) as err:
+            init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and "busy" in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_rerun_with_a_variable_set_is_refused(tmp_path, monkeypatch):
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={"PACE_HOME": str(tmp_path / "elsewhere")})
+    assert err.value.code == "bad_args" and "PACE_HOME" in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("kind", ["dir", "symlink"])
+def test_journal_that_is_not_a_file_is_no_resume(tmp_path, kind):
+    h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    _init(tmp_path, ath)
+    journal = ath / ".pace" / "adopting.json"
+    if kind == "dir":
+        journal.mkdir()
+    else:
+        (tmp_path / "elsewhere.json").write_text("{}")
+        journal.symlink_to(tmp_path / "elsewhere.json")
+    assert not adopt_pending(ath)
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and "adopting.json" in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_init_in_a_half_adopted_folder_notes_the_rerun_and_keeps_the_journal(tmp_path, monkeypatch):
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    r = _init(tmp_path, ath)
+    assert len(r["notes"]) == 1 and f"pace init {shlex.quote(str(ath))} --adopt" in r["notes"][0]
+    assert "did not finish" in r["notes"][0] and adopt_pending(ath)
+    assert (h / ".pace" / "fit").is_dir()
+
+
+@pytest.mark.parametrize("var", ["PACE_HOME", "GARMINTOKENS"])
+def test_note_when_a_variable_overrides_the_folder(tmp_path, monkeypatch, var):
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    ath = tmp_path / "ath"
+    r = init_folder(ath, False, cwd=tmp_path, home=tmp_path / "h", env={var: "~/elsewhere"})
+    [note] = r["notes"]
+    own = ath / ".pace" if var == "PACE_HOME" else ath / ".pace" / "garmin"
+    assert note.startswith(f"{var} is set") and str(tmp_path / "h" / "elsewhere") in note and str(own) in note
+
+
+def test_no_note_when_the_variables_point_at_the_folder(tmp_path):
+    ath = tmp_path / "ath"
+    env = {"PACE_HOME": str(ath / ".pace"), "GARMINTOKENS": str(ath / ".pace" / "garmin")}
+    assert init_folder(ath, False, cwd=tmp_path, home=tmp_path / "h", env=env)["notes"] == []
+
+
+@pytest.mark.parametrize("has", ["data", "login", "both"])
+def test_hint_when_the_default_locations_hold_data(tmp_path, has):
+    h = _home_data(tmp_path)
+    if has == "data":
+        shutil.rmtree(h / ".garminconnect")
+    if has == "login":
+        shutil.rmtree(h / ".pace")
+    ath = tmp_path / "ath"
+    [note] = _init(tmp_path, ath)["notes"]
+    assert f"pace init {shlex.quote(str(ath))} --adopt" in note
+    assert (str(h / ".pace") in note) == (has != "login")
+    assert (str(h / ".garminconnect") in note) == (has != "data")
+
+
+@pytest.mark.parametrize("case", ["folder_has_data", "only_locks", "unreadable", "variable_set"])
+def test_no_hint(tmp_path, case):
+    ath = tmp_path / "ath"
+    if case == "only_locks":
+        (tmp_path / "h" / ".pace").mkdir(parents=True)
+        (tmp_path / "h" / ".pace" / "diary.json.lock").touch()
+    else:
+        h = _home_data(tmp_path)
+    if case == "folder_has_data":
+        _init(tmp_path, ath)
+        (ath / ".pace" / "diary.json").write_text("{}")
+    env = {"PACE_HOME": str(tmp_path / "elsewhere")} if case == "variable_set" else {}
+    if case == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads a mode 000 directory")
+        (h / ".pace").chmod(0)
+    try:
+        notes = init_folder(ath, False, cwd=tmp_path, home=tmp_path / "h", env=env)["notes"]
+    finally:
+        if case == "unreadable":
+            (h / ".pace").chmod(0o700)
+    assert all("--adopt" not in n for n in notes)
+    assert len(notes) == (1 if case == "variable_set" else 0)
+
+
+def test_cli_prints_notes_to_stderr(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    monkeypatch.delenv("PACE_HOME", raising=False)
+    monkeypatch.delenv("GARMINTOKENS", raising=False)
+    monkeypatch.chdir(tmp_path)
+    _home_data(tmp_path)
+    res = runner.invoke(app, ["init", "~/ath"])
+    doc = json.loads(res.stdout)
+    [note] = doc["data"]["notes"]
+    assert res.exit_code == 0 and note in res.stderr
+
+
+def test_note_survives_a_variable_that_cannot_resolve(tmp_path):
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    r = init_folder(tmp_path / "ath", False, cwd=tmp_path, home=tmp_path / "h", env={"PACE_HOME": str(loop / "x")})
+    assert len(r["notes"]) == 1 and r["notes"][0].startswith("PACE_HOME is set")
+
+
+def test_fresh_adopt_into_another_folder_waits_for_the_unfinished_one(tmp_path, monkeypatch):
+    """Without the journal in ~/.pace, a second folder would take the rest and split the athlete's data."""
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(other, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and f"pace init {shlex.quote(str(ath))} --adopt" in err.value.message
+    assert _snapshot(tmp_path) == before
+    [note] = _init(tmp_path, other)["notes"]  # a plain init there names the unfinished adopt, not an adopt of its own
+    assert f"pace init {shlex.quote(str(ath))} --adopt" in note and str(other) not in note
+
+
+def test_note_shows_a_relative_variable_as_an_absolute_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    [note] = init_folder(tmp_path / "ath", False, cwd=tmp_path, home=tmp_path / "h", env={"PACE_HOME": "rel"})["notes"]
+    assert f"keep their data in {tmp_path / 'rel'}," in note
+
+
+def test_login_only_adopt_journals_in_a_made_home_data_dir(tmp_path, monkeypatch):
+    """With only ~/.garminconnect to move, ~/.pace is made for the journal, and removed after a clean run."""
+    h = _home_data(tmp_path)
+    shutil.rmtree(h / ".pace")
+    real_move = _stop_at(monkeypatch, ".garminconnect")
+    ath = tmp_path / "ath"
+    with pytest.raises(PaceError):
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert json.loads((h / ".pace" / "adopting.json").read_text()) == {"folder": str(ath)}
+    assert (h / ".pace").stat().st_mode & 0o777 == 0o700
+    with pytest.raises(PaceError) as err:  # the login may not go to a second folder meanwhile
+        init_folder(tmp_path / "other", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and str(ath) in err.value.message
+    monkeypatch.setattr(initfolder.shutil, "move", real_move)
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert r["adopted"] == ["garmin"] and r["left_behind"] == []
+    assert not (h / ".pace").exists() and not (h / ".garminconnect").exists()
+
+
+@pytest.mark.parametrize("content", ["", "theirs\n", '{"folder": ""}'])
+def test_unreadable_home_journal_is_no_unfinished_adopt_and_is_kept(tmp_path, content):
+    """A file pace cannot read is not taken for an adopt into the home, and is not removed either."""
+    h = _home_data(tmp_path)
+    (h / ".pace" / "adopting.json").write_text(content)
+    ath = tmp_path / "ath"
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"]
+    assert r["left_behind"] == [str(h / ".pace")] and (h / ".pace" / "adopting.json").read_text() == content
+    assert not adopt_pending(ath)

@@ -39,6 +39,7 @@ With them, when the profile has `dashboard.url`, read the pending dashboard sett
 Then, still before the run review and only when `dashboard.url` is set, apply the dashboard requests (dashboard.md, Requests), so the review sees the new RPE, feel and shoes.
 D is the date of the profile's `checkin.last`, but at most 21 days back; when `checkin.last` is unset, D is 7 days back.
 If `pace auth status` says no tokens or any call returns `auth_required`: send one message asking the user to run `cd <folder> && pace auth login` in their own terminal (interactive MFA; `folder` from `pace auth status`, quoted for the shell; plain `pace auth login` when it is null), and stop; never run it yourself, never wait for it.
+If a call fails because an adopt into the folder did not finish, send the user its message (it names the `pace init <folder> --adopt` they run themselves) and stop.
 When `skills_current` is false, say once that the folder's coach files differ from the installed pace (after an upgrade or a local edit) and offer to run `pace init` (Writes), which overwrites local edits to them; the new skills load from the next session.
 Empty data is normal for a new user (no profile, no plan, no zones): once the folder question and the login are settled, go to Intake; do not treat it as an error.
 
@@ -160,7 +161,7 @@ Zones records: `pace zones add` records what the user reported (a lab test) and 
 A lab entry changes the zones: show the new zones right after it.
 `pace zones estimate` and `pace zones analyze` also write locally without `--save` (estimates log, max HR, alpha1 memory); that needs no yes.
 `pace zones remove` only on the user's request.
-`pace init` with no DIR refreshes this folder's pace and dash skills: offer it and run it on the user's yes; `pace init DIR --adopt` is the user's own step, never run it.
+`pace init` with no DIR refreshes this folder's pace and dash skills: offer it, run it on the user's yes, and tell the user any `notes` it returns; `pace init DIR --adopt` is the user's own step, never run it.
 Use `--dry-run` when unsure a write is right (for example a DSL translation); show a summary, not raw JSON.
 Writes are not idempotent: after an ambiguous failure, check with the matching read (`pace workout list`, `pace log weight list`, `pace workout calendar`) before retrying.
 After a workout or plan push, record it: `pace diary add --kind plan -- <what was pushed, for which dates>`.

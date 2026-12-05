@@ -19,6 +19,7 @@ claude
 
 `pace init` makes `~/training` your athlete folder.
 It holds your data (`.pace/`), your Garmin login (`.pace/garmin`), the coach skills (`.claude/skills/`) and a `CLAUDE.md` that starts the coach.
+If an older pace left data in `~/.pace` or a login in `~/.garminconnect`, `pace init` says so: see [Adopting existing data](#adopting-existing-data) before you log in.
 `pace auth login` asks for your Garmin email, password and MFA code.
 Run it yourself; the coach never does.
 When `claude` starts in the folder, say hi and the coach runs your intake.
@@ -54,6 +55,8 @@ pace init ~/training --adopt
 Stop any `/loop` session and other pace processes first.
 The check for a running pace process is best effort.
 `--adopt` refuses to run when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, or when the folder already holds data.
+If a move fails half way, fix the cause the error names and run the same command again: it moves the rest.
+Until then, pace refuses to run other commands in the folder, and outside athlete folders.
 
 ## Authenticate (human step)
 

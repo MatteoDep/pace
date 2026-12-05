@@ -225,6 +225,9 @@ Its data directory is `DIR/.pace` and its Garmin login is `DIR/.pace/garmin`.
 `PACE_HOME` and `GARMINTOKENS`, when set and non-empty, still win, each for its own path.
 With no folder, the paths are `~/.pace` and `~/.garminconnect`.
 `pace schema` reports the rule in its top-level `folder` block.
+While an adopt is unfinished, its journal `adopting.json` (naming the folder) is in the folder's `.pace` and in `~/.pace`.
+Every command but `pace init`, `pace schema` and `--help` whose data directory holds the journal fails with `bad_args`, its message naming `pace init DIR --adopt`: inside the folder, and outside athlete folders, where pace uses `~/.pace`.
+`pace auth login` is refused the same way.
 
 ### `pace init [DIR] [--adopt]`
 
@@ -239,12 +242,18 @@ It refuses the home directory, an ancestor of home, a filesystem root, a file, a
 It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`; every refusal comes before the first write.
 
 `--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
-It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data.
+It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data; a rerun after a stop is the exception, below.
 It refuses as busy when another pace process holds a lock; the check is best effort, so stop any `/loop` session first.
 `--adopt` is a human step and the coach never runs it.
-When a move fails, or finds its destination already taken, adopt stops with `internal`: the message lists what moved and what is left in `~/.pace` and `~/.garminconnect`, and the hint gives the steps to finish by hand.
+Adopt writes the journal into the folder's `.pace` and into `~/.pace` (made for it when only the login moves) before its first move, and removes both after the last.
+While `~/.pace` names an unfinished adopt into another folder, `--adopt` refuses and names that folder's rerun.
+When a move fails, or finds its destination already taken, adopt stops with `internal`: the message lists what this run moved and what is left in `~/.pace` and `~/.garminconnect`, and the hint says to fix the cause and run `pace init DIR --adopt` again, or how to finish by hand.
+The rerun finds the journal: it accepts a folder that holds data and sources with nothing left to move, holds the folder's lock files as well as those under `~/.pace`, and refuses (`bad_args`, before any write) when an entry left to move already exists in the folder.
+The journal in `~/.pace` is never moved.
 
-`data` is `{folder, created, skills, replaced_links, claude_md, adopted, left_behind}`, where `skills` is `written`, `refreshed` or `unchanged`, and `claude_md` is `written` or `kept`.
+`data` is `{folder, created, skills, replaced_links, claude_md, adopted, left_behind, notes}`, where `skills` is `written`, `refreshed` or `unchanged`, `claude_md` is `written` or `kept`, and `adopted` lists the names this run moved.
+`notes` lists sentences for the user, `[]` when there are none and always with `--adopt`: a set `PACE_HOME` or `GARMINTOKENS` that wins over the folder, an unfinished adopt (into this folder or another), or data in `~/.pace` or a login in `~/.garminconnect` while the folder holds none (with the `--adopt` command to move them; left out while either variable is set).
+`pace init` also prints the notes to stderr; `pace auth login` in a folder prints the same `--adopt` hint before it logs in.
 `replaced_links` lists the absolute paths of the symlinks removed to write the skills (empty when there were none).
 
 ### `auth status` fields

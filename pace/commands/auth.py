@@ -1,10 +1,13 @@
 """Auth commands: status, login (interactive, human-only), logout."""
 
+import os
+from pathlib import Path
+
 import typer
 
 from pace import auth as auth_mod
 from pace import config
-from pace.initfolder import skills_current
+from pace.initfolder import default_data_note, skills_current
 from pace.envelope import Result, run
 
 app = typer.Typer(no_args_is_help=True, help="Authentication and token management.")
@@ -30,6 +33,8 @@ def login() -> None:
     """Interactive login with MFA. Meant to be run by a human in a terminal, not by an agent."""
     if config.FOLDER:
         typer.echo(f"Athlete folder: {config.FOLDER} (login stored at {config.TOKEN_STORE})")
+        if note := default_data_note(config.FOLDER, Path.home(), os.environ):
+            typer.echo(f"{note} Do that before you log in here: once this folder has a login, --adopt refuses.")
     else:
         typer.echo(f"Not inside an athlete folder: the login goes to {config.TOKEN_STORE} (pace init DIR creates a folder).")
     client = auth_mod.init_api()
