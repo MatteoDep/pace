@@ -230,12 +230,16 @@ def _stopped(src: Path, dst: Path, reason: str, moved: list[str], home: Path, da
 def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     """Move ~/.pace's entries and the ~/.garminconnect login into data_dir; the caller holds the locks.
 
-    Writes the journal before the first move (a rerun finds it there already) and removes it after the last.
+    Writes the journal on both sides before the first move (a rerun finds it there already) and removes it after
+    the last; ~/.pace is made for it when only the login is moved, and removed with it.
     Returns the names this run moved (`garmin` for the login) and the source directories it could not remove."""
     src_data, src_login = home / ".pace", home / ".garminconnect"
+    folder = data_dir.parent
     journal, src_journal = data_dir / ADOPTING, src_data / ADOPTING
-    body = (json.dumps({"folder": str(data_dir.parent)}) + "\n").encode()
+    body = (json.dumps({"folder": str(folder)}) + "\n").encode()
     _write_new(journal, body)
+    if not src_data.exists() and not src_data.is_symlink():
+        src_data.mkdir(mode=0o700)
     if src_data.is_dir():
         _write_new(src_journal, body)
     locks = _locks(src_data)
@@ -253,7 +257,8 @@ def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     for lock in locks:  # a nested lock file travelled with its directory
         rel = lock.relative_to(src_data)
         (data_dir / rel if len(rel.parts) > 1 else lock).unlink(missing_ok=True)
-    src_journal.unlink(missing_ok=True)
+    if adopt_target(src_data) == folder:  # ours; a file of that name pace cannot read is left, in left_behind
+        src_journal.unlink()
     left_behind = []
     for src in (src_data, src_login):
         if src.exists() or src.is_symlink():

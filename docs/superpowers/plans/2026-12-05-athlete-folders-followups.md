@@ -81,3 +81,10 @@ Docs in the same commit: `docs/CONTRACT.md` (`notes`, resume, journal), README (
 - The refusal message itself names `pace init DIR --adopt`, so a skill that relays an error's message (the dash skill) passes the command on.
 - A relative `PACE_HOME` or `GARMINTOKENS` is shown as an absolute path in the note.
 - Not taken: an flock on the journal for two `--adopt` runs started at once with no lock files in `~/.pace` (no overwrite is possible, only a confusing error); a separate error code for this state (`bad_args` with the message is enough for the coach).
+
+## Changes after the re-review
+
+- When only `~/.garminconnect` is moved, adopt makes `~/.pace` (mode 0700) for the journal and removes it at the end, so the refusals hold for a login-only source too.
+- A journal pace cannot read (empty, not JSON, no folder) names its own folder in a folder's `.pace`, and counts as no journal in `~/.pace`, where the old fallback named the home directory; adopt then leaves that file in place and reports `~/.pace` in `left_behind`.
+- The `--help` pass of the root callback has a test (it patches `sys.argv`).
+- Not taken: a journal hand-edited to a relative path (shown as given, never equal to a folder).

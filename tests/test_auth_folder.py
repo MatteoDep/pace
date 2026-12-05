@@ -132,3 +132,11 @@ def test_login_hints_at_adopt_while_the_default_locations_hold_data(tmp_path, mo
     res = runner.invoke(app, ["auth", "login"])
     assert res.exit_code == 0 and f"pace init {shlex.quote(str(ath))} --adopt" in res.output
     assert str(h / ".garminconnect") in res.output
+
+
+def test_help_passes_the_half_adopted_refusal(tmp_path, monkeypatch):
+    _half_adopted(tmp_path, monkeypatch)
+    argv = ["diary", "show", "--help"]
+    monkeypatch.setattr("sys.argv", ["pace", *argv])  # the root callback reads argv: it runs before --help parses
+    res = runner.invoke(app, argv)
+    assert res.exit_code == 0 and "Usage" in res.output

@@ -263,7 +263,7 @@ def test_adopt_refusals(tmp_path, case):
     assert _snapshot(tmp_path) == before
 
 
-@pytest.mark.parametrize("name", ["folder.json", ".gitignore", "garmin", "adopting.json"])
+@pytest.mark.parametrize("name", ["folder.json", ".gitignore", "garmin"])
 def test_adopt_refuses_names_the_folder_keeps_for_itself(tmp_path, name):
     h = _home_data(tmp_path)
     clash = h / ".pace" / name
@@ -615,3 +615,34 @@ def test_note_shows_a_relative_variable_as_an_absolute_path(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     [note] = init_folder(tmp_path / "ath", False, cwd=tmp_path, home=tmp_path / "h", env={"PACE_HOME": "rel"})["notes"]
     assert f"keep their data in {tmp_path / 'rel'}," in note
+
+
+def test_login_only_adopt_journals_in_a_made_home_data_dir(tmp_path, monkeypatch):
+    """With only ~/.garminconnect to move, ~/.pace is made for the journal, and removed after a clean run."""
+    h = _home_data(tmp_path)
+    shutil.rmtree(h / ".pace")
+    real_move = _stop_at(monkeypatch, ".garminconnect")
+    ath = tmp_path / "ath"
+    with pytest.raises(PaceError):
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert json.loads((h / ".pace" / "adopting.json").read_text()) == {"folder": str(ath)}
+    assert (h / ".pace").stat().st_mode & 0o777 == 0o700
+    with pytest.raises(PaceError) as err:  # the login may not go to a second folder meanwhile
+        init_folder(tmp_path / "other", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and str(ath) in err.value.message
+    monkeypatch.setattr(initfolder.shutil, "move", real_move)
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert r["adopted"] == ["garmin"] and r["left_behind"] == []
+    assert not (h / ".pace").exists() and not (h / ".garminconnect").exists()
+
+
+@pytest.mark.parametrize("content", ["", "theirs\n", '{"folder": ""}'])
+def test_unreadable_home_journal_is_no_unfinished_adopt_and_is_kept(tmp_path, content):
+    """A file pace cannot read is not taken for an adopt into the home, and is not removed either."""
+    h = _home_data(tmp_path)
+    (h / ".pace" / "adopting.json").write_text(content)
+    ath = tmp_path / "ath"
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"]
+    assert r["left_behind"] == [str(h / ".pace")] and (h / ".pace" / "adopting.json").read_text() == content
+    assert not adopt_pending(ath)
