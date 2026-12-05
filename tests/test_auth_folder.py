@@ -53,6 +53,7 @@ def test_login_says_which_folder(monkeypatch, tmp_path, capsys, inside):
     from pace.commands import auth as auth_cmd
 
     ath, store = tmp_path / "ath", tmp_path / "t"
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
     monkeypatch.setattr(auth_cmd.auth_mod, "init_api", lambda *a, **k: object())
     monkeypatch.setattr(config, "FOLDER", ath if inside else None)
     monkeypatch.setattr(config, "TOKEN_STORE", store)
@@ -60,3 +61,58 @@ def test_login_says_which_folder(monkeypatch, tmp_path, capsys, inside):
     out = result.output + capsys.readouterr().out
     assert str(store) in out
     assert (f"Athlete folder: {ath}" if inside else "Not inside an athlete folder") in out
+
+
+def _half_adopted(tmp_path, monkeypatch):
+    ath = _folder(tmp_path)
+    (ath / ".pace" / "adopting.json").write_text('{"started": "2026-01-01"}')
+    monkeypatch.setattr(config, "FOLDER", ath)
+    monkeypatch.setattr(config, "PACE_HOME", ath / ".pace")
+    monkeypatch.setattr(config, "TOKEN_STORE", ath / ".pace" / "garmin")
+    return ath
+
+
+def test_half_adopted_folder_refuses_every_command_but_init_and_schema(tmp_path, monkeypatch):
+    ath = _half_adopted(tmp_path, monkeypatch)
+    for argv in (["auth", "status"], ["diary", "show"]):
+        res = runner.invoke(app, argv)
+        doc = json.loads(res.stdout)
+        assert res.exit_code == 2 and doc["error"]["code"] == "bad_args", argv
+        assert "did not finish" in doc["error"]["message"]
+        assert f"pace init {shlex.quote(str(ath))} --adopt" in doc["error"]["hint"]
+    schema = json.loads(runner.invoke(app, ["schema"]).stdout)
+    assert schema["ok"] and schema["data"]["folder"]["adopt_journal"] == ".pace/adopting.json"
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    monkeypatch.delenv("PACE_HOME", raising=False)
+    monkeypatch.delenv("GARMINTOKENS", raising=False)
+    monkeypatch.chdir(ath)
+    doc = json.loads(runner.invoke(app, ["init"]).stdout)
+    assert doc["ok"] and "did not finish" in doc["data"]["notes"][0]
+
+
+def test_login_stops_in_a_half_adopted_folder(tmp_path, monkeypatch):
+    from pace.commands import auth as auth_cmd
+
+    ath = _half_adopted(tmp_path, monkeypatch)
+    monkeypatch.setattr(auth_cmd.auth_mod, "init_api", lambda *a, **k: pytest.fail("logged in"))
+    res = runner.invoke(app, ["auth", "login"])
+    assert res.exit_code == 2 and f"pace init {shlex.quote(str(ath))} --adopt" in res.output
+    assert not (ath / ".pace" / "garmin").exists()
+
+
+def test_login_hints_at_adopt_while_the_default_locations_hold_data(tmp_path, monkeypatch):
+    from pace.commands import auth as auth_cmd
+
+    ath = _folder(tmp_path)
+    h = tmp_path / "h"
+    (h / ".garminconnect").mkdir(parents=True)
+    (h / ".garminconnect" / "oauth1_token.json").write_text('{"synthetic": 1}')
+    monkeypatch.setenv("HOME", str(h))
+    monkeypatch.delenv("PACE_HOME", raising=False)
+    monkeypatch.delenv("GARMINTOKENS", raising=False)
+    monkeypatch.setattr(config, "FOLDER", ath)
+    monkeypatch.setattr(config, "TOKEN_STORE", ath / ".pace" / "garmin")
+    monkeypatch.setattr(auth_cmd.auth_mod, "init_api", lambda *a, **k: object())
+    res = runner.invoke(app, ["auth", "login"])
+    assert res.exit_code == 0 and f"pace init {shlex.quote(str(ath))} --adopt" in res.output
+    assert str(h / ".garminconnect") in res.output

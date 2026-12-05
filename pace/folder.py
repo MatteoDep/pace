@@ -9,6 +9,7 @@ from typing import NamedTuple
 DATA_DIR = ".pace"
 MARKER = "folder.json"
 TOKENS_DIR = "garmin"
+ADOPTING = "adopting.json"  # journal of `pace init --adopt`, removed once every move is done
 
 
 class Paths(NamedTuple):
@@ -33,6 +34,12 @@ def find_folder(start: Path) -> Path | None:
         if _is_folder(d):
             return d
     return None
+
+
+def adopt_pending(folder: Path) -> bool:
+    """An adopt into `folder` stopped before it finished: its journal is a regular file (a link does not count)."""
+    journal = folder / DATA_DIR / ADOPTING
+    return not journal.is_symlink() and journal.is_file()
 
 
 def resolve(env: Mapping[str, str], cwd: Path | None, home: Path) -> Paths:

@@ -381,6 +381,8 @@ def test_session_start_is_folder_aware():
     assert _line_with(lines, "skills_current", "pace init", "next session")
     assert _line_with(lines, "`folder` is null", "athlete folder")
     assert _line_with(lines, "--adopt", "never")
+    assert _line_with(lines, "pace init", "`notes`")
+    assert _line_with(lines, "did not finish", "hint", "pace init <folder> --adopt", "stop")
 
 
 def test_every_login_instruction_names_the_folder():
