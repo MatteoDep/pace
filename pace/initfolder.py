@@ -4,8 +4,9 @@ Every refusal comes before the first write, and so does the busy check of --adop
 and the folder's .pace) are held from then until init ends, so a busy adopt leaves no marker behind. Nothing
 is written through a symlink: the files are created with O_EXCL, a symlink in the skills path is unlinked
 (never its target), and adopt never moves onto an existing entry and removes its source directories with
-rmdir only. Adopt keeps a journal (.pace/adopting.json) from its first move until its last, so a rerun after
-a stop moves the rest, and pace refuses other commands in the folder meanwhile (envelope.run)."""
+rmdir only. Adopt keeps a journal, adopting.json naming the folder, in the folder's .pace and in ~/.pace from
+its first move until its last: a rerun after a stop moves the rest, a fresh adopt into another folder is
+refused, and pace refuses other commands whose data directory holds it (cli._root, envelope)."""
 
 import fcntl
 import json
@@ -20,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from pace.envelope import PaceError
-from pace.folder import ADOPTING, DATA_DIR, MARKER, TOKENS_DIR, adopt_pending, find_folder
+from pace.folder import ADOPTING, DATA_DIR, MARKER, TOKENS_DIR, adopt_pending, adopt_target, find_folder
 
 MANAGED = ("pace", "dash")
 GITIGNORE = "garmin/\ncache.db*\n*.lock\n*.tmp\n"
@@ -98,9 +99,10 @@ def _write_skills(folder: Path) -> tuple[str, list[str]]:
 
 
 def _sources(home: Path) -> tuple[list[Path], bool]:
-    """The entries of ~/.pace adopt moves (all but lock files) and whether ~/.garminconnect has a login to move."""
+    """The entries of ~/.pace adopt moves (all but lock files and its journal) and whether ~/.garminconnect has a
+    login to move."""
     data, login = home / ".pace", home / ".garminconnect"
-    entries = sorted(p for p in data.iterdir() if not _is_lock(p)) if data.is_dir() else []
+    entries = sorted(p for p in data.iterdir() if not _is_lock(p) and p.name != ADOPTING) if data.is_dir() else []
     return entries, login.is_dir() and any(login.iterdir())
 
 
@@ -142,20 +144,25 @@ def _rerun(folder: Path) -> str:
 
 
 def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> None:
-    """Refusals of --adopt. A rerun after a stop (the journal is there) may find data in the folder and nothing
-    left to move, but no entry may be on both sides."""
+    """Refusals of --adopt. A rerun after a stop (a journal names this folder) may find data in the folder and
+    nothing left to move, but no entry may be on both sides; an adopt into another folder waits for it."""
     data, login = home / ".pace", home / ".garminconnect"
     if set_vars := [v for v in VARS if env.get(v)]:
         raise PaceError("bad_args", f"--adopt needs {' and '.join(set_vars)} unset: a set variable wins over the "
                                     "folder's data or login.")
-    resuming = adopt_pending(folder)
+    pending = adopt_target(data)
+    if pending is not None and pending != folder:
+        raise PaceError("bad_args", f"An adopt from {data} into {pending} did not finish. Run `{_rerun(pending)}` "
+                                    f"to move the rest there; if {pending} is gone, remove {data / ADOPTING} and "
+                                    "retry.")
+    resuming = adopt_pending(folder) or pending == folder
     entries, has_login = _sources(home)
     if not entries and not has_login and not resuming:
         raise PaceError("bad_args", f"Nothing to adopt: neither {data} nor {login} holds data.")
     for src in (data, login):
         if folder.is_relative_to(src.resolve()):
             raise PaceError("bad_args", f"{folder} is inside {src}, which --adopt moves. Pick a folder outside it.")
-    reserved = {MARKER, ".gitignore", ADOPTING} | ({TOKENS_DIR} if has_login else set())
+    reserved = {MARKER, ".gitignore"} | ({TOKENS_DIR} if has_login else set())
     if clash := sorted(p.name for p in entries if p.name in reserved):
         raise PaceError("bad_args", f"{data} holds {', '.join(clash)}, a name the folder keeps for its own files "
                                     f"or for the login from {login}. Move it away and retry.")
@@ -194,7 +201,7 @@ def _hold_locks(*dirs: Path) -> Iterator[None]:
 
 def _names_in(d: Path, skip_locks: bool = False) -> str:
     try:
-        names = sorted(p.name for p in d.iterdir() if not (skip_locks and _is_lock(p)))
+        names = sorted(p.name for p in d.iterdir() if not (skip_locks and (_is_lock(p) or p.name == ADOPTING)))
     except FileNotFoundError:
         names = []
     except OSError as exc:
@@ -205,14 +212,15 @@ def _names_in(d: Path, skip_locks: bool = False) -> str:
 def _stopped(src: Path, dst: Path, reason: str, moved: list[str], home: Path, data_dir: Path) -> PaceError:
     """The error of an adopt that stopped half way: what moved, what is left, and how to finish by hand."""
     src_data, src_login = home / ".pace", home / ".garminconnect"
-    folder, rerun = data_dir.parent, _rerun(data_dir.parent)
+    rerun = _rerun(data_dir.parent)
     return PaceError(
         "internal",
         f"Adopt stopped moving {src} to {dst}: {reason}. Moved into {data_dir} by this run: "
         f"{', '.join(moved) or 'nothing'}. Left in {src_data}: {_names_in(src_data, skip_locks=True)}. "
         f"Left in {src_login}: {_names_in(src_login)}.",
-        hint=f"Fix the cause, then run `{rerun}` again to move the rest; until then other pace commands in {folder} "
-             f"are refused. Or finish by hand: move each entry left in {src_data}, except *.lock files, into "
+        hint=f"Fix the cause, then run `{rerun}` again to move the rest; until then other pace commands that would "
+             f"use {data_dir} or {src_data} are refused. Or finish by hand: move each entry left in {src_data}, "
+             f"except *.lock files and {ADOPTING}, into "
              f"{data_dir}, and {src_login}, when it still holds the login, to {data_dir / TOKENS_DIR}; then run "
              f"`{rerun}` once more, which finds nothing left to move and finishes. If {dst} exists, compare it with "
              f"{src} before you move {src}: a move across filesystems copies, then deletes, so either may be a "
@@ -225,8 +233,11 @@ def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     Writes the journal before the first move (a rerun finds it there already) and removes it after the last.
     Returns the names this run moved (`garmin` for the login) and the source directories it could not remove."""
     src_data, src_login = home / ".pace", home / ".garminconnect"
-    journal = data_dir / ADOPTING
-    _write_new(journal, (json.dumps({"started": date.today().isoformat()}) + "\n").encode())
+    journal, src_journal = data_dir / ADOPTING, src_data / ADOPTING
+    body = (json.dumps({"folder": str(data_dir.parent)}) + "\n").encode()
+    _write_new(journal, body)
+    if src_data.is_dir():
+        _write_new(src_journal, body)
     locks = _locks(src_data)
     moved: list[str] = []
     entries, has_login = _sources(home)
@@ -242,6 +253,7 @@ def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     for lock in locks:  # a nested lock file travelled with its directory
         rel = lock.relative_to(src_data)
         (data_dir / rel if len(rel.parts) > 1 else lock).unlink(missing_ok=True)
+    src_journal.unlink(missing_ok=True)
     left_behind = []
     for src in (src_data, src_login):
         if src.exists() or src.is_symlink():
@@ -255,8 +267,8 @@ def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
 
 def default_data_note(folder: Path, home: Path, env: Mapping[str, str]) -> str | None:
     """The hint for a folder with no data while ~/.pace or ~/.garminconnect holds some, given exactly when a
-    fresh --adopt would pass on that count; None otherwise, and when looking fails."""
-    if any(env.get(v) for v in VARS):
+    fresh --adopt would pass on that count; None otherwise (also during an unfinished adopt), and when looking fails."""
+    if any(env.get(v) for v in VARS) or adopt_target(home / ".pace") is not None:
         return None
     try:
         entries, has_login = _sources(home)
@@ -280,16 +292,20 @@ def _notes(folder: Path, home: Path, env: Mapping[str, str]) -> list[str]:
                                 ("GARMINTOKENS", data_dir / TOKENS_DIR, "use the login in", "the folder's login")):
         if value := env.get(var):
             try:
-                path = Path(value).expanduser()
+                path = Path(value).expanduser().absolute()
                 same = path.resolve() == own.resolve()
             except (OSError, RuntimeError):  # a symlink loop, or ~ with no home: say it as given
                 path, same = Path(value), False
             if not same:
                 notes.append(f"{var} is set, so pace commands in this folder {uses} {path}, not {own}. "
                              f"Unset it to use {fix}.")
-    if adopt_pending(folder):
+    pending = adopt_target(home / ".pace")
+    if adopt_pending(folder) or pending == folder:
         notes.append(f"An adopt into this folder did not finish, and other pace commands here are refused until it "
                      f"does: run `{_rerun(folder)}` to move the rest.")
+    elif pending is not None:
+        notes.append(f"An adopt from {home / '.pace'} into {pending} did not finish: run `{_rerun(pending)}` to move "
+                     "the rest there.")
     elif note := default_data_note(folder, home, env):
         notes.append(note)
     return notes

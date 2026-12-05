@@ -56,7 +56,7 @@ Stop any `/loop` session and other pace processes first.
 The check for a running pace process is best effort.
 `--adopt` refuses to run when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, or when the folder already holds data.
 If a move fails half way, fix the cause the error names and run the same command again: it moves the rest.
-Until then, pace refuses to run other commands in the folder.
+Until then, pace refuses to run other commands in the folder, and outside athlete folders.
 
 ## Authenticate (human step)
 

@@ -41,10 +41,15 @@ def _version(value: bool) -> None:
 
 @app.callback()
 def _root(
+    ctx: typer.Context,
     version: bool = typer.Option(False, "--version", "-V", callback=_version, is_eager=True),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Log fetch/cache events to stderr."),
 ) -> None:
     envelope.set_verbose(verbose)
+    # every command, plugins too, stays out of a half-adopted data directory; init finishes the adopt, schema and
+    # --help read nothing (the callback runs before a subcommand parses its --help, so argv is checked)
+    if ctx.invoked_subcommand not in ("init", "schema") and "--help" not in sys.argv[1:]:
+        envelope.refuse_half_adopted(_cmd() or ctx.invoked_subcommand or "")
 
 
 def _cmd() -> str:

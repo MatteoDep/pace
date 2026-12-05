@@ -65,7 +65,7 @@ def test_login_says_which_folder(monkeypatch, tmp_path, capsys, inside):
 
 def _half_adopted(tmp_path, monkeypatch):
     ath = _folder(tmp_path)
-    (ath / ".pace" / "adopting.json").write_text('{"started": "2026-01-01"}')
+    (ath / ".pace" / "adopting.json").write_text(json.dumps({"folder": str(ath)}))
     monkeypatch.setattr(config, "FOLDER", ath)
     monkeypatch.setattr(config, "PACE_HOME", ath / ".pace")
     monkeypatch.setattr(config, "TOKEN_STORE", ath / ".pace" / "garmin")
@@ -74,12 +74,15 @@ def _half_adopted(tmp_path, monkeypatch):
 
 def test_half_adopted_folder_refuses_every_command_but_init_and_schema(tmp_path, monkeypatch):
     ath = _half_adopted(tmp_path, monkeypatch)
-    for argv in (["auth", "status"], ["diary", "show"]):
+    # export builds its own envelope and the wellness commands come from the factory: none goes around the check
+    for argv in (["auth", "status"], ["diary", "show"], ["export", "--init"], ["wellness", "sleep"]):
         res = runner.invoke(app, argv)
         doc = json.loads(res.stdout)
         assert res.exit_code == 2 and doc["error"]["code"] == "bad_args", argv
         assert "did not finish" in doc["error"]["message"]
-        assert f"pace init {shlex.quote(str(ath))} --adopt" in doc["error"]["hint"]
+        assert f"pace init {shlex.quote(str(ath))} --adopt" in doc["error"]["message"]
+        assert "yourself" in doc["error"]["hint"]
+    assert not (ath / ".pace" / "dashboard").exists()
     schema = json.loads(runner.invoke(app, ["schema"]).stdout)
     assert schema["ok"] and schema["data"]["folder"]["adopt_journal"] == ".pace/adopting.json"
     monkeypatch.setenv("HOME", str(tmp_path / "h"))
@@ -98,6 +101,19 @@ def test_login_stops_in_a_half_adopted_folder(tmp_path, monkeypatch):
     res = runner.invoke(app, ["auth", "login"])
     assert res.exit_code == 2 and f"pace init {shlex.quote(str(ath))} --adopt" in res.output
     assert not (ath / ".pace" / "garmin").exists()
+
+
+def test_outside_a_folder_the_source_side_of_an_unfinished_adopt_is_refused(tmp_path, monkeypatch):
+    """pace run outside any folder uses ~/.pace, which holds the journal while the adopt is unfinished."""
+    ath, data = tmp_path / "ath", tmp_path / "h" / ".pace"
+    data.mkdir(parents=True)
+    (data / "adopting.json").write_text(json.dumps({"folder": str(ath)}))
+    monkeypatch.setattr(config, "FOLDER", None)
+    monkeypatch.setattr(config, "PACE_HOME", data)
+    doc = json.loads(runner.invoke(app, ["diary", "show"]).stdout)
+    assert doc["error"]["code"] == "bad_args" and f"pace init {shlex.quote(str(ath))} --adopt" in doc["error"]["message"]
+    monkeypatch.setattr(config, "PACE_HOME", tmp_path / "elsewhere")  # PACE_HOME set elsewhere touches neither side
+    assert json.loads(runner.invoke(app, ["diary", "show"]).stdout)["ok"]
 
 
 def test_login_hints_at_adopt_while_the_default_locations_hold_data(tmp_path, monkeypatch):

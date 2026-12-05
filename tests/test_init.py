@@ -436,6 +436,7 @@ def _stopped_adopt(tmp_path, monkeypatch, at: str = "fit") -> tuple[Path, Path, 
 def test_rerun_after_a_stop_moves_the_rest(tmp_path, monkeypatch, at, rest):
     h, ath, err = _stopped_adopt(tmp_path, monkeypatch, at)
     assert adopt_pending(ath)
+    assert json.loads((h / ".pace" / "adopting.json").read_text()) == {"folder": str(ath)}
     assert f"pace init {shlex.quote(str(ath))} --adopt" in (err.hint or "")
     r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
     assert r["created"] is False and r["adopted"] == rest and r["notes"] == []
@@ -566,6 +567,8 @@ def test_no_hint(tmp_path, case):
         (ath / ".pace" / "diary.json").write_text("{}")
     env = {"PACE_HOME": str(tmp_path / "elsewhere")} if case == "variable_set" else {}
     if case == "unreadable":
+        if os.geteuid() == 0:
+            pytest.skip("root reads a mode 000 directory")
         (h / ".pace").chmod(0)
     try:
         notes = init_folder(ath, False, cwd=tmp_path, home=tmp_path / "h", env=env)["notes"]
@@ -593,3 +596,22 @@ def test_note_survives_a_variable_that_cannot_resolve(tmp_path):
     loop.symlink_to(loop)
     r = init_folder(tmp_path / "ath", False, cwd=tmp_path, home=tmp_path / "h", env={"PACE_HOME": str(loop / "x")})
     assert len(r["notes"]) == 1 and r["notes"][0].startswith("PACE_HOME is set")
+
+
+def test_fresh_adopt_into_another_folder_waits_for_the_unfinished_one(tmp_path, monkeypatch):
+    """Without the journal in ~/.pace, a second folder would take the rest and split the athlete's data."""
+    h, ath, _ = _stopped_adopt(tmp_path, monkeypatch)
+    other = tmp_path / "other"
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(other, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and f"pace init {shlex.quote(str(ath))} --adopt" in err.value.message
+    assert _snapshot(tmp_path) == before
+    [note] = _init(tmp_path, other)["notes"]  # a plain init there names the unfinished adopt, not an adopt of its own
+    assert f"pace init {shlex.quote(str(ath))} --adopt" in note and str(other) not in note
+
+
+def test_note_shows_a_relative_variable_as_an_absolute_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    [note] = init_folder(tmp_path / "ath", False, cwd=tmp_path, home=tmp_path / "h", env={"PACE_HOME": "rel"})["notes"]
+    assert f"keep their data in {tmp_path / 'rel'}," in note

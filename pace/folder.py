@@ -1,5 +1,6 @@
 """Athlete folder discovery: where data and the Garmin login live. Imports nothing from `pace`."""
 
+import json
 import os
 import stat
 from collections.abc import Mapping
@@ -36,10 +37,22 @@ def find_folder(start: Path) -> Path | None:
     return None
 
 
+def adopt_target(data_dir: Path) -> Path | None:
+    """The folder an unfinished adopt moves into, when `data_dir` (the folder's .pace, or the source ~/.pace)
+    holds its journal as a regular file (a link does not count); None when it holds none."""
+    journal = data_dir / ADOPTING
+    if journal.is_symlink() or not journal.is_file():
+        return None
+    try:
+        named = json.loads(journal.read_text()).get("folder")
+    except (OSError, ValueError, AttributeError):
+        named = None
+    return Path(named) if isinstance(named, str) and named else data_dir.parent
+
+
 def adopt_pending(folder: Path) -> bool:
-    """An adopt into `folder` stopped before it finished: its journal is a regular file (a link does not count)."""
-    journal = folder / DATA_DIR / ADOPTING
-    return not journal.is_symlink() and journal.is_file()
+    """An adopt into `folder` stopped before it finished: its own .pace holds the journal."""
+    return adopt_target(folder / DATA_DIR) is not None
 
 
 def resolve(env: Mapping[str, str], cwd: Path | None, home: Path) -> Paths:

@@ -71,3 +71,13 @@ Docs in the same commit: `docs/CONTRACT.md` (`notes`, resume, journal), README (
 - The by-hand steps end with running `pace init DIR --adopt` once more, which finds nothing left and removes the journal.
 - `_adopt(home, data_dir)` keeps its signature (the test guard in `conftest.py` wraps it).
 - Not taken: tying the journal to the home it came from (a half-adopted folder copied to another machine), and tailored clash messages for `garmin` and `cache.db*` (the refusal above stops pace from creating them in a half-adopted folder).
+
+## Changes after the implementation review
+
+- The journal is written into `~/.pace` too (when it exists), naming the folder; it is never moved and is removed with the other.
+  A fresh adopt into another folder is refused while `~/.pace` names an unfinished one: without it, a second folder took the rest and split the athlete's data, and the rerun on the first then reported success.
+- The refusal moved from `envelope.run` to the root CLI callback (`pace/cli.py`), keyed on the data directory in use (`config.PACE_HOME`), so `pace export` (which builds its own envelope), plugin commands and commands run outside any folder, which would write `~/.pace`, are refused too.
+  `pace auth login` needs no check of its own any more; `--help` passes (checked in argv, since the callback runs before a subcommand parses its options).
+- The refusal message itself names `pace init DIR --adopt`, so a skill that relays an error's message (the dash skill) passes the command on.
+- A relative `PACE_HOME` or `GARMINTOKENS` is shown as an absolute path in the note.
+- Not taken: an flock on the journal for two `--adopt` runs started at once with no lock files in `~/.pace` (no overwrite is possible, only a confusing error); a separate error code for this state (`bad_args` with the message is enough for the coach).

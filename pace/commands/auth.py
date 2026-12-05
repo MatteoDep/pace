@@ -1,14 +1,12 @@
 """Auth commands: status, login (interactive, human-only), logout."""
 
 import os
-import shlex
 from pathlib import Path
 
 import typer
 
 from pace import auth as auth_mod
 from pace import config
-from pace.folder import adopt_pending
 from pace.initfolder import default_data_note, skills_current
 from pace.envelope import Result, run
 
@@ -33,11 +31,6 @@ def status() -> None:
 @app.command("login")
 def login() -> None:
     """Interactive login with MFA. Meant to be run by a human in a terminal, not by an agent."""
-    if config.FOLDER and adopt_pending(config.FOLDER):
-        typer.echo(f"An adopt into {config.FOLDER} did not finish. Run `pace init {shlex.quote(str(config.FOLDER))} "
-                   "--adopt` first to move the rest, then log in only if `pace auth status` still says logged out.",
-                   err=True)
-        raise typer.Exit(2)
     if config.FOLDER:
         typer.echo(f"Athlete folder: {config.FOLDER} (login stored at {config.TOKEN_STORE})")
         if note := default_data_note(config.FOLDER, Path.home(), os.environ):

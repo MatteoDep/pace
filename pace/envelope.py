@@ -12,7 +12,7 @@ import typer
 
 from pace import config
 from pace.api import ApiError
-from pace.folder import adopt_pending
+from pace.folder import adopt_target
 
 EXIT_CODES: dict[str, int] = {"bad_args": 2, "auth_required": 3, "rate_limited": 4}
 
@@ -103,20 +103,20 @@ def fail(command: str, err: PaceError) -> NoReturn:
     raise typer.Exit(exit_code(err.code))
 
 
-def _refuse_half_adopted(command: str) -> None:
-    """Keep every command but init and schema out of a folder whose adopt did not finish: part of its data is
-    still in ~/.pace, and a login or diary written now would clash with it when the rest moves."""
-    if command in ("init", "schema") or config.FOLDER is None or not adopt_pending(config.FOLDER):
+def refuse_half_adopted(command: str) -> None:
+    """Fail when the data directory in use (the folder's .pace, or ~/.pace outside one) holds the journal of an
+    unfinished adopt: part of the data is on the other side, and a login or diary written now would clash with it
+    when the rest moves. The CLI calls it before every command but init and schema."""
+    if (target := adopt_target(config.PACE_HOME)) is None:
         return
-    raise PaceError("bad_args", f"An adopt into the athlete folder {config.FOLDER} did not finish, so its data "
-                                "and login are only partly there.",
-                    hint=f"Ask the user to run `pace init {shlex.quote(str(config.FOLDER))} --adopt` in their own "
-                         "terminal to move the rest. Do not run it yourself.")
+    fail(command, PaceError("bad_args", f"An adopt into the athlete folder {target} did not finish, so its data and "
+                                        f"login are only partly there: run `pace init {shlex.quote(str(target))} "
+                                        "--adopt` to move the rest.",
+                            hint="Ask the user to run that in their own terminal. Do not run it yourself."))
 
 
 def run(command: str, args: dict[str, Any], work: Callable[[], Awaitable[Result]]) -> None:
     try:
-        _refuse_half_adopted(command)
         result = asyncio.run(work())
     except PaceError as err:
         fail(command, err)
