@@ -66,12 +66,18 @@ def skills_current(folder: Path) -> bool:
 
 
 def _write_new(path: Path, data: bytes) -> bool:
-    """Create path with data; False when anything (a dangling symlink too) is already there."""
+    """Create path with data; False when anything (a dangling symlink too) is already there. A write that fails
+    after the create (a full disk) removes the file it created before raising."""
     try:
-        with path.open("xb") as fh:
-            fh.write(data)
+        fh = path.open("xb")
     except FileExistsError:
         return False
+    try:
+        with fh:
+            fh.write(data)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -153,8 +159,8 @@ def _inner_folder(folder: Path) -> Path | None:
         below = []
         for d in level:
             try:
-                subs = sorted(p for p in d.iterdir()
-                              if not p.name.startswith(".") and not p.is_symlink() and p.is_dir())
+                with os.scandir(d) as it:  # one stat per entry, links not followed
+                    subs = sorted(Path(e.path) for e in it if not e.name.startswith(".") and e.is_dir(follow_symlinks=False))
             except OSError:
                 continue
             if found := next((s for s in subs if is_folder(s)), None):
@@ -197,14 +203,12 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> bool:
     if clash := sorted(p.name for p in entries if p.name in reserved):
         raise PaceError("bad_args", f"{data} holds {', '.join(clash)}, a name the folder keeps for its own files "
                                     f"or for the login from {login}. Move it away and retry.")
-    linked = [p for p in entries if p.is_symlink()] + ([login] if has_login and login.is_symlink() else [])
-    if relative := [str(p) for p in linked if not p.readlink().is_absolute()]:
-        raise PaceError("bad_args", f"{', '.join(relative)}: a symlink with a relative target, which would point "
-                                    "elsewhere once moved into the folder. Replace it with what it points to, or with "
-                                    "an absolute link, and retry.")
     dest = folder / DATA_DIR
+    moves = [(p, dest / p.name) for p in entries] + ([(login, dest / TOKENS_DIR)] if has_login else [])
+    if broken := [f"{src} -> {os.readlink(src)}" for src, dst in moves if src.is_symlink() and _breaks(src, dst, moves)]:
+        raise PaceError("bad_args", f"{'; '.join(broken)}: moved into the folder, this symlink would point somewhere "
+                                    "else. Replace it with what it points to and retry.")
     if resuming:
-        moves = [(p, dest / p.name) for p in entries] + ([(login, dest / TOKENS_DIR)] if has_login else [])
         if both := [f"{src} and {dst}" for src, dst in moves if dst.exists() or dst.is_symlink()]:
             raise PaceError("bad_args", f"An adopt into {folder} did not finish, and both sides hold an entry: "
                                         f"{'; '.join(both)}. Compare each pair and keep one (a move across "
@@ -214,6 +218,19 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> bool:
         raise PaceError("bad_args", f"{dest} already holds data ({', '.join(held)}); --adopt only moves data into a "
                                     "folder that has none.")
     return resuming
+
+
+def _breaks(link: Path, dst: Path, moves: list[tuple[Path, Path]]) -> bool:
+    """Whether the symlink `link`, moved to `dst`, would stop pointing at its target (or at the target's moved copy,
+    when the target moves too). Paths are compared lexically: a relative link to a sibling that moves with it is
+    fine, a relative one to outside the move or an absolute one into it is not. Links inside a moved directory are
+    not checked."""
+    target = Path(os.readlink(link))
+    now, after = Path(os.path.normpath(link.parent / target)), Path(os.path.normpath(dst.parent / target))
+    for src, moved in moves:
+        if now.is_relative_to(src):
+            return after != moved / now.relative_to(src)
+    return after != now
 
 
 def _locks(data: Path) -> list[Path]:
@@ -265,8 +282,10 @@ def _stopped(src: Path, dst: Path, reason: str, moved: list[str], home: Path, da
 
 
 def _home_journal(src_data: Path, body: bytes, folder: Path) -> bool:
-    """Write the ~/.pace side of the journal (making ~/.pace when it is absent); False when one is there already.
-    An OSError removes a ~/.pace made here and fails before anything moved."""
+    """Write the ~/.pace side of the journal (making ~/.pace when it is absent); False when one is there already,
+    True when this run wrote it or none can be written (a dangling ~/.pace link, or a file there).
+    An OSError removes a ~/.pace made here (_write_new removed a journal it created) and fails before anything
+    moved."""
     made = False
     try:
         if not src_data.exists() and not src_data.is_symlink():
@@ -319,7 +338,7 @@ def _adopt(home: Path, data_dir: Path, resuming: bool) -> tuple[list[str], list[
     for lock in locks:  # a nested lock file travelled with its directory
         rel = lock.relative_to(src_data)
         (data_dir / rel if len(rel.parts) > 1 else lock).unlink(missing_ok=True)
-    if adopt_target(src_data) == folder:  # ours; a file of that name pace cannot read is left, in left_behind
+    if adopt_target(src_data) == folder:  # ours (anything else there stopped this run before its first move)
         src_journal.unlink()
     left_behind = []
     for src in (src_data, src_login):

@@ -744,24 +744,35 @@ def test_unreadable_home_journal_is_no_unfinished_adopt_but_holds_off_adopt(tmp_
 
 # --- adopt: links, a concurrent adopt, the ~/.pace journal ---
 
-@pytest.mark.parametrize("which", ["login", "entry"])
-def test_adopt_refuses_a_relative_link_it_would_move(tmp_path, which):
-    """Moved into the folder, a relative link would point somewhere else, or nowhere."""
+@pytest.mark.parametrize("which", ["login_relative", "entry_relative_outside", "entry_absolute_inside"])
+def test_adopt_refuses_a_link_the_move_would_break(tmp_path, which):
+    """Moved into the folder, a relative link to outside the move, or an absolute one into it, points elsewhere."""
     h = _home_data(tmp_path)
-    if which == "login":
+    if which == "login_relative":
         (h / "dotfiles").mkdir()
         shutil.move(h / ".garminconnect", h / "dotfiles" / "garminconnect")
         link = h / ".garminconnect"
         link.symlink_to(Path("dotfiles") / "garminconnect")
-    else:
+    elif which == "entry_relative_outside":
         (h / "store" / "charts").mkdir(parents=True)
         link = h / ".pace" / "charts"
         link.symlink_to(Path("..") / "store" / "charts")
+    else:
+        link = h / ".pace" / "current.json"
+        link.symlink_to(h / ".pace" / "diary.json")
     before = _snapshot(tmp_path)
     with pytest.raises(PaceError) as err:
         init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
     assert err.value.code == "bad_args" and str(link) in err.value.message
     assert _snapshot(tmp_path) == before
+
+
+def test_adopt_moves_a_link_to_a_sibling_that_moves_with_it(tmp_path):
+    h = _home_data(tmp_path)
+    (h / ".pace" / "current.json").symlink_to("diary.json")
+    ath = tmp_path / "ath"
+    assert "current.json" in init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"]
+    assert (ath / ".pace" / "current.json").read_text() == '{"entries": []}'
 
 
 def test_adopt_moves_an_absolute_link_and_empties_a_linked_home_pace(tmp_path):
@@ -803,35 +814,48 @@ def test_adopt_is_busy_when_another_starts_after_its_checks(tmp_path, monkeypatc
     assert after == before and not adopt_pending(ath) and _held(ath) == []
 
 
-@pytest.mark.parametrize("fails", ["mkdir", "journal"])
+@pytest.mark.parametrize("fails", ["mkdir", "create", "write"])
 def test_adopt_that_cannot_write_the_home_journal_moves_nothing(tmp_path, monkeypatch, fails):
     h = tmp_path / "h"
     (h / ".garminconnect").mkdir(parents=True)  # a login-only home: adopt makes ~/.pace for its journal
     (h / ".garminconnect" / "oauth1_token.json").write_text('{"synthetic": 1}')
     ath = tmp_path / "ath"
-    real_mkdir, real_write = Path.mkdir, initfolder._write_new
+    real_mkdir, real_open = Path.mkdir, Path.open
+    journal = h / ".pace" / "adopting.json"
+
+    class FullDisk:
+        """The journal is created, then the write fails (ENOSPC, a quota): an empty file must not stay behind."""
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def write(self, data):
+            raise OSError(28, "No space left on device")
 
     def mkdir(self, *args, **kwargs):
         if self == h / ".pace":
             raise PermissionError(13, "Permission denied")
         return real_mkdir(self, *args, **kwargs)
 
-    def write_new(path, data):
-        if path == h / ".pace" / "adopting.json":
+    def open_(self, *args, **kwargs):
+        if self == journal and fails == "create":
             raise PermissionError(13, "Permission denied")
-        return real_write(path, data)
+        fh = real_open(self, *args, **kwargs)
+        return FullDisk(fh) if self == journal else fh
 
-    if fails == "mkdir":
-        monkeypatch.setattr(Path, "mkdir", mkdir)
-    else:
-        monkeypatch.setattr(initfolder, "_write_new", write_new)
+    monkeypatch.setattr(Path, "mkdir" if fails == "mkdir" else "open", mkdir if fails == "mkdir" else open_)
     with pytest.raises(PaceError) as err:
         init_folder(ath, True, cwd=tmp_path, home=h, env={})
     assert err.value.code == "internal" and "Nothing was moved" in err.value.message
     assert not adopt_pending(ath) and not (h / ".pace").exists()
     assert (h / ".garminconnect" / "oauth1_token.json").exists()
     monkeypatch.setattr(Path, "mkdir", real_mkdir)
-    monkeypatch.setattr(initfolder, "_write_new", real_write)
+    monkeypatch.setattr(Path, "open", real_open)
     assert init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"] == ["garmin"]
 
 

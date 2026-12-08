@@ -19,7 +19,8 @@ EXIT_CODES: dict[str, int] = {"bad_args": 2, "auth_required": 3, "rate_limited":
 
 HINTS: dict[str, str] = {
     "bad_args": "Check `pace schema` for accepted arguments.",
-    "auth_required": "Ask the user to run `pace auth login` (interactive MFA). Do not run it yourself.",
+    "auth_required": "Ask the user to run `pace auth login` in their own terminal (interactive MFA). Do not run it"
+                     " yourself.",  # PaceError names login_command() instead: the folder, or GARMINTOKENS
     "rate_limited": "Wait 60 s and retry once; then stop and tell the user."
                     " For writes, verify with the matching read before retrying.",
     "not_found": "The id or date does not exist on Garmin Connect.",

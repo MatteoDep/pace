@@ -132,3 +132,12 @@ Then an implementation review on fable, then the PR.
 - Item 1 covers `.pace/.gitignore`.
 - Item 8 removes a `~/.pace` it made when the journal write fails.
 - The docs list is complete; the reason for not taking the lock-deletion race is corrected.
+
+## Changes after the implementation review
+
+- Item 6 decides by where a link points before and after the move (`_breaks`, lexical): a relative link to a sibling that moves with it is fine, an absolute link into what moves is refused (it dangled), and the message no longer suggests an absolute link.
+- Item 7's busy error carries its own hint (wait for the other adopt, or rerun the one the journal names, or remove a journal no folder can be read from) instead of `BUSY_HINT`.
+  Two runs of the same `--adopt` at once still race into that one folder (a live journal cannot be told from a stale one); nothing splits, and CONTRACT says so.
+- Item 8: `_write_new` removes a file it created when the write then fails (a full disk), so a failed journal write leaves no empty journal that would make the rerun busy, and the `~/.pace` made for it can be removed.
+- `_inner_folder` uses `os.scandir` (one stat per entry); `HINTS["auth_required"]` matches the default hint; two comments corrected.
+- Kept: a symlinked `.pace/.gitignore` is refused on refresh too, since the login would not be ignored in a versioned folder either way.
