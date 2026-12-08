@@ -5,7 +5,7 @@ from pathlib import Path
 
 import typer
 
-from pace.envelope import Result, run
+from pace.envelope import PaceError, Result, run
 from pace.initfolder import init_folder
 
 
@@ -19,6 +19,8 @@ def init(
 ) -> None:
     """Create or refresh an athlete folder."""
     async def work() -> Result:
+        if directory == "":  # Path("") is Path("."): `pace init "$UNSET"` would make the cwd a folder
+            raise PaceError("bad_args", "DIR is empty (an unset variable?). Use `.` for the current directory.")
         target = Path(directory) if directory is not None else None
         data = init_folder(target, adopt, cwd=Path.cwd(), home=Path.home(), env=os.environ)
         for note in data["notes"]:  # for the human at the terminal; stdout stays one envelope

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import shlex
 import sys
 from collections.abc import Awaitable, Callable
@@ -12,13 +13,14 @@ import typer
 
 from pace import config
 from pace.api import ApiError
-from pace.folder import adopt_target
+from pace.folder import DATA_DIR, TOKENS_DIR, adopt_target
 
 EXIT_CODES: dict[str, int] = {"bad_args": 2, "auth_required": 3, "rate_limited": 4}
 
 HINTS: dict[str, str] = {
     "bad_args": "Check `pace schema` for accepted arguments.",
-    "auth_required": "Ask the user to run `pace auth login` (interactive MFA). Do not run it yourself.",
+    "auth_required": "Ask the user to run `pace auth login` in their own terminal (interactive MFA). Do not run it"
+                     " yourself.",  # PaceError names login_command() instead: the folder, or GARMINTOKENS
     "rate_limited": "Wait 60 s and retry once; then stop and tell the user."
                     " For writes, verify with the matching read before retrying.",
     "not_found": "The id or date does not exist on Garmin Connect.",
@@ -45,16 +47,30 @@ def log(msg: str) -> None:
         print(msg, file=sys.stderr)
 
 
+def login_command() -> str:
+    """The login command that stores the tokens where pace reads them: a GARMINTOKENS path that wins over the folder
+    is spelled out (absolute), else the folder's own login with `cd`, else the default."""
+    folder = config.FOLDER
+    if os.environ.get("GARMINTOKENS"):
+        try:
+            store = config.TOKEN_STORE.absolute()
+        except OSError:  # the cwd is gone
+            store = config.TOKEN_STORE
+        if folder is None or store != folder / DATA_DIR / TOKENS_DIR:
+            return f"GARMINTOKENS={shlex.quote(str(store))} pace auth login"
+    return f"cd {shlex.quote(str(folder))} && pace auth login" if folder else "pace auth login"
+
+
 class PaceError(Exception):
     def __init__(self, code: str, message: str, http: int | None = None, hint: str | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
         self.http = http
+        if code == "auth_required" and not hint:
+            hint = (f"Ask the user to run `{login_command()}` in their own terminal (interactive MFA). "
+                    "Do not run it yourself.")
         self.hint = hint or HINTS.get(code)
-        if code == "auth_required" and not hint and config.FOLDER:
-            self.hint = (f"Ask the user to run `cd {shlex.quote(str(config.FOLDER))} && pace auth login`"
-                         " in their own terminal (interactive MFA). Do not run it yourself.")
 
     @classmethod
     def from_api(cls, err: ApiError) -> "PaceError":

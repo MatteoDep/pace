@@ -142,10 +142,87 @@ def test_dangling_claude_md_link_is_kept(tmp_path):
     ath = tmp_path / "ath"
     (ath / ".pace").mkdir(parents=True)
     (ath / "CLAUDE.md").symlink_to(tmp_path / "missing.md")
-    (ath / ".pace" / ".gitignore").symlink_to(tmp_path / "missing-gitignore")
     assert _init(tmp_path, ath)["claude_md"] == "kept"
-    assert not (tmp_path / "missing.md").exists() and not (tmp_path / "missing-gitignore").exists()
-    assert (ath / "CLAUDE.md").is_symlink() and (ath / ".pace" / ".gitignore").is_symlink()
+    assert not (tmp_path / "missing.md").exists()
+    assert (ath / "CLAUDE.md").is_symlink()
+
+
+@pytest.mark.parametrize(("name", "kind"), [("folder.json", "dir"), ("folder.json", "dangling"), ("folder.json", "fifo"),
+                                            (".gitignore", "dir"), (".gitignore", "dangling"), (".gitignore", "link")])
+def test_marker_or_gitignore_that_is_not_a_regular_file_is_refused(tmp_path, name, kind):
+    """A marker that is not a file would leave a folder pace never finds; git does not follow a .gitignore link."""
+    ath = tmp_path / "ath"
+    p = ath / ".pace" / name
+    p.parent.mkdir(parents=True)
+    (tmp_path / "real").write_text("garmin/\n")
+    if kind == "dir":
+        p.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(p)
+    else:
+        p.symlink_to(tmp_path / ("missing" if kind == "dangling" else "real"))
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        _init(tmp_path, ath)
+    assert err.value.code == "bad_args" and str(p) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_marker_link_to_a_file_still_makes_a_folder(tmp_path):
+    ath = tmp_path / "ath"
+    (ath / ".pace").mkdir(parents=True)
+    (tmp_path / "marker.json").write_text("{}")
+    (ath / ".pace" / "folder.json").symlink_to(tmp_path / "marker.json")
+    assert _init(tmp_path, ath)["created"] is False
+    assert find_folder(ath) == ath
+
+
+def test_relative_target_resolves_against_the_given_cwd(tmp_path, monkeypatch):
+    process_cwd, given_cwd = tmp_path / "process", tmp_path / "given"
+    process_cwd.mkdir()
+    given_cwd.mkdir()
+    monkeypatch.chdir(process_cwd)
+    r = init_folder(Path("ath"), False, cwd=given_cwd, home=tmp_path / "h", env={})
+    assert r["folder"] == str(given_cwd / "ath") and list(process_cwd.iterdir()) == []
+
+
+def test_special_file_at_a_managed_skill_path_is_replaced(tmp_path):
+    ath = tmp_path / "ath"
+    (ath / ".claude" / "skills").mkdir(parents=True)
+    os.mkfifo(ath / ".claude" / "skills" / "pace")
+    _init(tmp_path, ath)
+    assert skills_current(ath) is True
+
+
+@pytest.mark.parametrize("below", ["inner", "d/inner"])
+def test_athlete_folder_up_to_two_levels_below_is_refused(tmp_path, below):
+    outer = tmp_path / "outer"
+    _init(tmp_path, outer / below)
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        _init(tmp_path, outer)
+    assert err.value.code == "bad_args" and str(outer / below) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("where", ["three_levels", "under_a_dot_dir", "behind_a_link"])
+def test_athlete_folder_deeper_hidden_or_linked_below_does_not_block(tmp_path, where):
+    outer = tmp_path / "outer"
+    if where == "behind_a_link":
+        _init(tmp_path, tmp_path / "elsewhere" / "inner")
+        outer.mkdir()
+        (outer / "link").symlink_to(tmp_path / "elsewhere" / "inner")
+    else:
+        _init(tmp_path, outer / ("a/b/inner" if where == "three_levels" else ".x/inner"))
+    assert _init(tmp_path, outer)["created"] is True
+
+
+def test_refresh_does_not_look_below(tmp_path):
+    outer = tmp_path / "outer"
+    _init(tmp_path, outer)
+    (outer / "inner" / ".pace").mkdir(parents=True)  # moved there by hand: refresh leaves it to the user
+    (outer / "inner" / ".pace" / "folder.json").write_text("{}")
+    assert _init(tmp_path, outer)["created"] is False
 
 
 @pytest.mark.parametrize("level", [".pace", ".claude", ".claude/skills"])
@@ -386,6 +463,18 @@ def test_fresh_folder_is_not_logged_in(tmp_path, monkeypatch):
     monkeypatch.setattr("pace.config.TOKEN_STORE", ath / ".pace" / "garmin")
     doc = json.loads(runner.invoke(app, ["auth", "status"]).stdout)
     assert doc["ok"] and doc["data"]["logged_in"] is False
+
+
+def test_cli_refuses_an_empty_dir(tmp_path, monkeypatch):
+    """`pace init "$UNSET"` must not turn the current directory into a folder."""
+    work = tmp_path / "h" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    monkeypatch.chdir(work)
+    res = runner.invoke(app, ["init", ""])
+    doc = json.loads(res.stdout)
+    assert res.exit_code == 2 and doc["error"]["code"] == "bad_args" and "`.`" in doc["error"]["message"]
+    assert list(work.iterdir()) == []
 
 
 def test_cli_init_envelope_and_tilde(tmp_path, monkeypatch):
@@ -637,12 +726,165 @@ def test_login_only_adopt_journals_in_a_made_home_data_dir(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("content", ["", "theirs\n", '{"folder": ""}'])
-def test_unreadable_home_journal_is_no_unfinished_adopt_and_is_kept(tmp_path, content):
-    """A file pace cannot read is not taken for an adopt into the home, and is not removed either."""
+def test_unreadable_home_journal_is_no_unfinished_adopt_but_holds_off_adopt(tmp_path, content):
+    """A file pace cannot read is not taken for an adopt into the home, nor removed: an adopt mid-write looks the
+    same, so a new adopt moves nothing and says how to clear a stale one."""
     h = _home_data(tmp_path)
     (h / ".pace" / "adopting.json").write_text(content)
     ath = tmp_path / "ath"
+    before = _snapshot(h)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and f"remove {h / '.pace' / 'adopting.json'}" in (err.value.hint or "")
+    assert _snapshot(h) == before and not adopt_pending(ath)
+    (h / ".pace" / "adopting.json").unlink()
     r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
-    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"]
-    assert r["left_behind"] == [str(h / ".pace")] and (h / ".pace" / "adopting.json").read_text() == content
-    assert not adopt_pending(ath)
+    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"] and not adopt_pending(ath)
+
+
+# --- adopt: links, a concurrent adopt, the ~/.pace journal ---
+
+@pytest.mark.parametrize("which", ["login_relative", "entry_relative_outside", "entry_absolute_inside"])
+def test_adopt_refuses_a_link_the_move_would_break(tmp_path, which):
+    """Moved into the folder, a relative link to outside the move, or an absolute one into it, points elsewhere."""
+    h = _home_data(tmp_path)
+    if which == "login_relative":
+        (h / "dotfiles").mkdir()
+        shutil.move(h / ".garminconnect", h / "dotfiles" / "garminconnect")
+        link = h / ".garminconnect"
+        link.symlink_to(Path("dotfiles") / "garminconnect")
+    elif which == "entry_relative_outside":
+        (h / "store" / "charts").mkdir(parents=True)
+        link = h / ".pace" / "charts"
+        link.symlink_to(Path("..") / "store" / "charts")
+    else:
+        link = h / ".pace" / "current.json"
+        link.symlink_to(h / ".pace" / "diary.json")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and str(link) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_adopt_moves_a_link_to_a_sibling_that_moves_with_it(tmp_path):
+    h = _home_data(tmp_path)
+    (h / ".pace" / "current.json").symlink_to("diary.json")
+    ath = tmp_path / "ath"
+    assert "current.json" in init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"]
+    assert (ath / ".pace" / "current.json").read_text() == '{"entries": []}'
+
+
+def test_rerun_moves_a_sibling_link_whose_target_moved_before_the_stop(tmp_path, monkeypatch):
+    """After the stop the link dangles in ~/.pace; moving it next to its target repairs it, so the rerun moves it."""
+    h = _home_data(tmp_path)
+    (h / ".pace" / "zcurrent.json").symlink_to("diary.json")  # sorts after diary.json, which the first run moves
+    ath = tmp_path / "ath"
+    real_move = _stop_at(monkeypatch, "zcurrent.json")
+    with pytest.raises(PaceError):
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    monkeypatch.setattr(initfolder.shutil, "move", real_move)
+    assert "zcurrent.json" in init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"]
+    assert (ath / ".pace" / "zcurrent.json").read_text() == '{"entries": []}'
+
+
+def test_adopt_refuses_a_link_into_a_linked_home_pace_by_its_real_path(tmp_path):
+    """With ~/.pace a link, adopt empties its target: an absolute link spelled with the real path would dangle."""
+    h = _home_data(tmp_path)
+    real = tmp_path / "real-pace"
+    shutil.move(h / ".pace", real)
+    (h / ".pace").symlink_to(real)
+    (real / "current.json").symlink_to(real / "diary.json")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and "current.json" in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_adopt_moves_an_absolute_link_and_empties_a_linked_home_pace(tmp_path):
+    h = _home_data(tmp_path)
+    real = tmp_path / "real-pace"
+    shutil.move(h / ".pace", real)
+    (h / ".pace").symlink_to(real)
+    (tmp_path / "store" / "charts").mkdir(parents=True)
+    (tmp_path / "store" / "charts" / "a.png").write_bytes(b"png")
+    (real / "charts").symlink_to(tmp_path / "store" / "charts")
+    ath = tmp_path / "ath"
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert "charts" in r["adopted"] and (ath / ".pace" / "charts" / "a.png").read_bytes() == b"png"
+    assert r["left_behind"] == [str(h / ".pace")]  # rmdir does not remove a link; its target is emptied
+    assert list(real.iterdir()) == [] and not adopt_pending(ath)
+
+
+@pytest.mark.parametrize("named", ["another_folder", "this_folder"])
+def test_adopt_is_busy_when_another_starts_after_its_checks(tmp_path, monkeypatch, named):
+    """Two adopts at once: the one that finds the ~/.pace journal already there moves nothing."""
+    h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    check = initfolder._check_adopt
+
+    def check_then_another_starts(folder, home, env):
+        resuming = check(folder, home, env)
+        started = tmp_path / "other" if named == "another_folder" else folder
+        (home / ".pace" / "adopting.json").write_text(json.dumps({"folder": str(started)}) + "\n")
+        return resuming
+
+    monkeypatch.setattr(initfolder, "_check_adopt", check_then_another_starts)
+    before = _snapshot(h)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and "moved nothing" in err.value.message
+    after = _snapshot(h)
+    assert initfolder.adopt_target(h / ".pace") == (tmp_path / "other" if named == "another_folder" else ath)
+    after.pop(".pace/adopting.json")  # the other adopt's journal is left alone
+    assert after == before and not adopt_pending(ath) and _held(ath) == []
+
+
+@pytest.mark.parametrize("fails", ["mkdir", "create", "write"])
+def test_adopt_that_cannot_write_the_home_journal_moves_nothing(tmp_path, monkeypatch, fails):
+    h = tmp_path / "h"
+    (h / ".garminconnect").mkdir(parents=True)  # a login-only home: adopt makes ~/.pace for its journal
+    (h / ".garminconnect" / "oauth1_token.json").write_text('{"synthetic": 1}')
+    ath = tmp_path / "ath"
+    real_mkdir, real_open = Path.mkdir, Path.open
+    journal = h / ".pace" / "adopting.json"
+
+    class FullDisk:
+        """The journal is created, then the write fails (ENOSPC, a quota): an empty file must not stay behind."""
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def write(self, data):
+            raise OSError(28, "No space left on device")
+
+    def mkdir(self, *args, **kwargs):
+        if self == h / ".pace":
+            raise PermissionError(13, "Permission denied")
+        return real_mkdir(self, *args, **kwargs)
+
+    def open_(self, *args, **kwargs):
+        if self == journal and fails == "create":
+            raise PermissionError(13, "Permission denied")
+        fh = real_open(self, *args, **kwargs)
+        return FullDisk(fh) if self == journal else fh
+
+    monkeypatch.setattr(Path, "mkdir" if fails == "mkdir" else "open", mkdir if fails == "mkdir" else open_)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and "Nothing was moved" in err.value.message
+    assert not adopt_pending(ath) and not (h / ".pace").exists()
+    assert (h / ".garminconnect" / "oauth1_token.json").exists()
+    monkeypatch.setattr(Path, "mkdir", real_mkdir)
+    monkeypatch.setattr(Path, "open", real_open)
+    assert init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"] == ["garmin"]
+
+
+def _held(folder: Path) -> list[str]:
+    return initfolder._held(folder / ".pace")

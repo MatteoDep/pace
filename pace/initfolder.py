@@ -4,9 +4,11 @@ Every refusal comes before the first write, and so does the busy check of --adop
 and the folder's .pace) are held from then until init ends, so a busy adopt leaves no marker behind. Nothing
 is written through a symlink: the files are created with O_EXCL, a symlink in the skills path is unlinked
 (never its target), and adopt never moves onto an existing entry and removes its source directories with
-rmdir only. Adopt keeps a journal, adopting.json naming the folder, in the folder's .pace and in ~/.pace from
-its first move until its last: a rerun after a stop moves the rest, a fresh adopt into another folder is
-refused, and pace refuses other commands whose data directory holds it (cli._root, envelope)."""
+rmdir only. Adopt keeps a journal, adopting.json naming the folder, in ~/.pace and in the folder's .pace from
+before its first move until its last: a rerun after a stop moves the rest, a fresh adopt into another folder is
+refused, an adopt that finds the ~/.pace journal already there when it starts moves nothing (the O_EXCL create
+is the mutex between two adopts; the folder it made stays empty, and a later --adopt fills it), and pace refuses
+other commands whose data directory holds it (cli._root, envelope)."""
 
 import fcntl
 import json
@@ -14,14 +16,14 @@ import os
 import shlex
 import shutil
 from collections.abc import Iterator, Mapping
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 from datetime import date
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 from pace.envelope import PaceError
-from pace.folder import ADOPTING, DATA_DIR, MARKER, TOKENS_DIR, adopt_pending, adopt_target, find_folder
+from pace.folder import ADOPTING, DATA_DIR, MARKER, TOKENS_DIR, adopt_pending, adopt_target, find_folder, is_folder
 
 MANAGED = ("pace", "dash")
 GITIGNORE = "garmin/\ncache.db*\n*.lock\n*.tmp\n"
@@ -64,12 +66,18 @@ def skills_current(folder: Path) -> bool:
 
 
 def _write_new(path: Path, data: bytes) -> bool:
-    """Create path with data; False when anything (a dangling symlink too) is already there."""
+    """Create path with data; False when anything (a dangling symlink too) is already there. A write that fails
+    after the create (a full disk) removes the file it created before raising."""
     try:
-        with path.open("xb") as fh:
-            fh.write(data)
+        fh = path.open("xb")
     except FileExistsError:
         return False
+    try:
+        with fh:
+            fh.write(data)
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
     return True
 
 
@@ -87,10 +95,10 @@ def _write_skills(folder: Path) -> tuple[str, list[str]]:
             replaced.append(str(link))
     for n in MANAGED:
         p = skills / n
-        if p.is_file():
-            p.unlink()
-        elif p.is_dir():
+        if p.is_dir():
             shutil.rmtree(p)
+        elif p.exists():  # a file, a fifo or another special file: the path is pace's (links went above)
+            p.unlink()
     skills.mkdir(parents=True, exist_ok=True)
     with resources.as_file(resources.files("pace") / "skills") as pkg:
         for n in MANAGED:
@@ -132,6 +140,34 @@ def _check_target(folder: Path, home: Path, given: bool) -> None:
         if not p.is_symlink() and p.exists() and not p.is_dir():
             raise PaceError("bad_args", f"{p} exists and is not a directory; pace init needs a directory there. "
                                         "Move it away and retry.")
+    marker, ignore = folder / DATA_DIR / MARKER, folder / DATA_DIR / ".gitignore"
+    if (marker.exists() or marker.is_symlink()) and not marker.is_file():  # a link to a file is a marker
+        raise PaceError("bad_args", f"{marker} exists and is not a file, so pace would never find this folder. "
+                                    "Move it away and retry.")
+    if ignore.is_symlink() or (ignore.exists() and not ignore.is_file()):
+        raise PaceError("bad_args", f"{ignore} is not a regular file, and git does not follow a symlinked .gitignore: "
+                                    "the Garmin login would not be ignored. Move it away and retry.")
+    if given and folder.is_dir() and not is_folder(folder) and (inner := _inner_folder(folder)) is not None:
+        raise PaceError("bad_args", f"{folder} contains the athlete folder {inner}; athlete folders do not nest.")
+
+
+def _inner_folder(folder: Path) -> Path | None:
+    """An athlete folder among folder's subdirectories or theirs, not under a dot name nor through a link (two levels
+    bound the cost on a big tree)."""
+    level = [folder]
+    for _ in range(2):
+        below = []
+        for d in level:
+            try:
+                with os.scandir(d) as it:  # one stat per entry, links not followed
+                    subs = sorted(Path(e.path) for e in it if not e.name.startswith(".") and e.is_dir(follow_symlinks=False))
+            except OSError:
+                continue
+            if found := next((s for s in subs if is_folder(s)), None):
+                return found
+            below += subs
+        level = below
+    return None
 
 
 def _held(dest: Path) -> list[str]:
@@ -143,9 +179,10 @@ def _rerun(folder: Path) -> str:
     return f"pace init {shlex.quote(str(folder))} --adopt"
 
 
-def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> None:
-    """Refusals of --adopt. A rerun after a stop (a journal names this folder) may find data in the folder and
-    nothing left to move, but no entry may be on both sides; an adopt into another folder waits for it."""
+def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> bool:
+    """Refusals of --adopt; returns whether it resumes one that stopped. A rerun after a stop (a journal names this
+    folder) may find data in the folder and nothing left to move, but no entry may be on both sides; an adopt into
+    another folder waits for it."""
     data, login = home / ".pace", home / ".garminconnect"
     if set_vars := [v for v in VARS if env.get(v)]:
         raise PaceError("bad_args", f"--adopt needs {' and '.join(set_vars)} unset: a set variable wins over the "
@@ -167,8 +204,11 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> None:
         raise PaceError("bad_args", f"{data} holds {', '.join(clash)}, a name the folder keeps for its own files "
                                     f"or for the login from {login}. Move it away and retry.")
     dest = folder / DATA_DIR
+    moves = [(p, dest / p.name) for p in entries] + ([(login, dest / TOKENS_DIR)] if has_login else [])
+    if broken := [f"{src} -> {os.readlink(src)}" for src, dst in moves if src.is_symlink() and _breaks(src, dst, home, dest)]:
+        raise PaceError("bad_args", f"{'; '.join(broken)}: moved into the folder, this symlink would point somewhere "
+                                    "else. Replace it with what it points to and retry.")
     if resuming:
-        moves = [(p, dest / p.name) for p in entries] + ([(login, dest / TOKENS_DIR)] if has_login else [])
         if both := [f"{src} and {dst}" for src, dst in moves if dst.exists() or dst.is_symlink()]:
             raise PaceError("bad_args", f"An adopt into {folder} did not finish, and both sides hold an entry: "
                                         f"{'; '.join(both)}. Compare each pair and keep one (a move across "
@@ -177,6 +217,22 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> None:
     elif held := _held(dest):
         raise PaceError("bad_args", f"{dest} already holds data ({', '.join(held)}); --adopt only moves data into a "
                                     "folder that has none.")
+    return resuming
+
+
+def _breaks(link: Path, dst: Path, home: Path, dest: Path) -> bool:
+    """Whether the symlink `link`, moved to `dst`, would stop pointing where its target is once adopt is done: what
+    is under ~/.pace ends under dest (also when an earlier run moved it), what is under ~/.garminconnect under
+    dest/garmin, anything else stays. Lexical, with ~/.pace also by its real path (adopt empties a linked ~/.pace's
+    target). A relative link to a sibling is fine, a relative one to outside or an absolute one into ~/.pace is not.
+    Links inside a moved directory are not checked."""
+    target = Path(os.readlink(link))
+    now, after = Path(os.path.normpath(link.parent / target)), Path(os.path.normpath(dst.parent / target))
+    data = home / ".pace"
+    for src, moved in ((data, dest), (data.resolve(), dest), (home / ".garminconnect", dest / TOKENS_DIR)):
+        if now.is_relative_to(src):
+            return after != moved / now.relative_to(src)
+    return after != now
 
 
 def _locks(data: Path) -> list[Path]:
@@ -227,21 +283,48 @@ def _stopped(src: Path, dst: Path, reason: str, moved: list[str], home: Path, da
              "partial copy.")
 
 
-def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
+def _home_journal(src_data: Path, body: bytes, folder: Path) -> bool:
+    """Write the ~/.pace side of the journal (making ~/.pace when it is absent); False when one is there already,
+    True when this run wrote it or none can be written (a dangling ~/.pace link, or a file there).
+    An OSError removes a ~/.pace made here (_write_new removed a journal it created) and fails before anything
+    moved."""
+    made = False
+    try:
+        if not src_data.exists() and not src_data.is_symlink():
+            try:
+                src_data.mkdir(mode=0o700)
+                made = True
+            except FileExistsError:  # another adopt made it a moment ago: its journal decides below
+                pass
+        return _write_new(src_data / ADOPTING, body) if src_data.is_dir() else True
+    except OSError as exc:
+        if made:
+            with suppress(OSError):
+                src_data.rmdir()
+        raise PaceError("internal", f"Adopt could not write its journal {src_data / ADOPTING}: "
+                                    f"{exc.strerror or exc}. Nothing was moved.",
+                        hint=f"Fix the cause, then run `{_rerun(folder)}` again.") from None
+
+
+def _adopt(home: Path, data_dir: Path, resuming: bool) -> tuple[list[str], list[str]]:
     """Move ~/.pace's entries and the ~/.garminconnect login into data_dir; the caller holds the locks.
 
-    Writes the journal on both sides before the first move (a rerun finds it there already) and removes it after
-    the last; ~/.pace is made for it when only the login is moved, and removed with it.
+    Writes the journal on both sides before the first move, ~/.pace's first: its O_EXCL create is the mutex between
+    two adopts (one that finds it there, unless resuming into the folder it names, moves nothing). Removes both after
+    the last move; ~/.pace is made for it when only the login is moved, and removed with it.
     Returns the names this run moved (`garmin` for the login) and the source directories it could not remove."""
     src_data, src_login = home / ".pace", home / ".garminconnect"
     folder = data_dir.parent
     journal, src_journal = data_dir / ADOPTING, src_data / ADOPTING
     body = (json.dumps({"folder": str(folder)}) + "\n").encode()
+    if not _home_journal(src_data, body, folder) and not (resuming and adopt_target(src_data) == folder):
+        other = adopt_target(src_data)
+        finish = (f"run `{_rerun(other)}` to finish the adopt it names" if other is not None
+                  else f"remove {src_journal}, which names no folder pace can read,")
+        raise PaceError("internal", f"{src_journal} is already there: another adopt is running, or stopped. This one "
+                                    "moved nothing.",
+                        hint=f"Wait for the other `pace init --adopt` to end. If none is running, {finish} and retry.")
     _write_new(journal, body)
-    if not src_data.exists() and not src_data.is_symlink():
-        src_data.mkdir(mode=0o700)
-    if src_data.is_dir():
-        _write_new(src_journal, body)
     locks = _locks(src_data)
     moved: list[str] = []
     entries, has_login = _sources(home)
@@ -257,7 +340,7 @@ def _adopt(home: Path, data_dir: Path) -> tuple[list[str], list[str]]:
     for lock in locks:  # a nested lock file travelled with its directory
         rel = lock.relative_to(src_data)
         (data_dir / rel if len(rel.parts) > 1 else lock).unlink(missing_ok=True)
-    if adopt_target(src_data) == folder:  # ours; a file of that name pace cannot read is left, in left_behind
+    if adopt_target(src_data) == folder:  # ours (anything else there stopped this run before its first move)
         src_journal.unlink()
     left_behind = []
     for src in (src_data, src_login):
@@ -326,10 +409,9 @@ def init_folder(target: Path | None, adopt: bool, *, cwd: Path, home: Path,
                                         "creates one at DIR; `pace init .` makes the current directory one.")
         folder = found.resolve()
     else:
-        folder = target.expanduser().resolve()
+        folder = (cwd / target.expanduser()).resolve()
     _check_target(folder, home, given=target is not None)
-    if adopt:
-        _check_adopt(folder, home, env)
+    resuming = _check_adopt(folder, home, env) if adopt else False
     data_dir = folder / DATA_DIR
     with _hold_locks(home / ".pace", data_dir) if adopt else nullcontext():
         folder.mkdir(parents=True, exist_ok=True)
@@ -340,7 +422,7 @@ def init_folder(target: Path | None, adopt: bool, *, cwd: Path, home: Path,
         skills, replaced_links = _write_skills(folder)
         template = (resources.files("pace") / "templates" / "athlete-claude.md").read_bytes()
         claude_md = "written" if _write_new(folder / "CLAUDE.md", template) else "kept"
-        adopted, left_behind = _adopt(home, data_dir) if adopt else (None, [])
+        adopted, left_behind = _adopt(home, data_dir, resuming) if adopt else (None, [])
     return {"folder": str(folder), "created": created, "skills": skills, "replaced_links": replaced_links,
             "claude_md": claude_md, "adopted": adopted, "left_behind": left_behind,
             "notes": [] if adopt else _notes(folder, home, env)}

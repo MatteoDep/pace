@@ -238,14 +238,18 @@ When `.claude`, `.claude/skills` or a managed skill directory is a symlink, it r
 It writes `CLAUDE.md` from a template and keeps an existing one.
 Without `DIR` it refreshes the folder the current directory is in; outside one that is an error, and `pace init .` creates a folder in the current directory.
 It never creates `.pace/garmin/`: `pace auth login` does.
-It refuses the home directory, an ancestor of home, a filesystem root, a file, a folder inside another athlete folder, and a symlinked `.pace`.
-It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`; every refusal comes before the first write.
+It refuses an empty `DIR`, the home directory, an ancestor of home, a filesystem root, a file, a folder inside another athlete folder, and a symlinked `.pace`.
+When creating a folder, it also refuses one with an athlete folder among its subdirectories or theirs (not under a name starting with `.`, nor through a symlink); a refresh does not look below.
+It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`, a `.pace/folder.json` that is not a file (or a link to one), and a `.pace/.gitignore` that is a symlink or not a regular file (git does not follow a symlinked `.gitignore`); every refusal comes before the first write.
+A file or other non-directory at a managed skill path is removed like an outdated skill.
 
 `--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
-It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data; a rerun after a stop is the exception, below.
+It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, when the folder already holds data (a rerun after a stop is the exception, below), and when an entry of `~/.pace`, or `~/.garminconnect` itself, is a symlink the move would break: a relative link to something that does not move with it, or an absolute link into what moves (a link to a sibling that moves too is fine, also on a rerun after a stop; links inside a moved directory are not checked).
 It refuses as busy when another pace process holds a lock; the check is best effort, so stop any `/loop` session first.
+It also stops as busy (`internal`, nothing moved) when it finds `~/.pace/adopting.json` already there as it starts (another adopt is running, or stopped), unless it resumes the adopt that file names.
+So two fresh adopts at once cannot split the data between two folders; two runs of the same `pace init DIR --adopt` at once still race into that one folder, and one of them can stop with an error while the other finishes.
 `--adopt` is a human step and the coach never runs it.
-Adopt writes the journal into the folder's `.pace` and into `~/.pace` (made for it when only the login moves) before its first move, and removes both after the last.
+Adopt writes the journal into `~/.pace` (made for it when only the login moves; a failure there stops it with `internal` before anything moved), then into the folder's `.pace`, before its first move, and removes both after the last.
 While `~/.pace` names an unfinished adopt into another folder, `--adopt` refuses and names that folder's rerun.
 When a move fails, or finds its destination already taken, adopt stops with `internal`: the message lists what this run moved and what is left in `~/.pace` and `~/.garminconnect`, and the hint says to fix the cause and run `pace init DIR --adopt` again, or how to finish by hand.
 The rerun finds the journal: it accepts a folder that holds data and sources with nothing left to move, holds the folder's lock files as well as those under `~/.pace`, and refuses (`bad_args`, before any write) when an entry left to move already exists in the folder.
@@ -258,8 +262,9 @@ The journal in `~/.pace` is never moved.
 
 ### `auth status` fields
 
-`pace auth status` adds `folder` (the athlete folder, or `null`), `skills_current` (whether the folder's copied skills match the installed pace; `null` outside a folder) and `pace_home` (the data directory in use).
-Inside a folder, the `auth_required` hint names `cd <folder> && pace auth login`.
+`pace auth status` adds `folder` (the athlete folder, or `null`), `skills_current` (whether the folder's copied skills match the installed pace; `null` outside a folder), `pace_home` (the data directory in use) and `login_command`.
+`login_command` stores the tokens where pace reads them: `GARMINTOKENS=<absolute path> pace auth login` when `GARMINTOKENS` is set to anything but the folder's own `.pace/garmin`, else `cd <folder> && pace auth login` in a folder, else `pace auth login`.
+The `auth_required` hint names the same command.
 
 ## Diary
 
@@ -675,6 +680,7 @@ The due rule counts a `race_tt` record as an LT2 field test; a `race_cs` record 
 ### `zones test-workout`, `add`
 
 `zones test-workout drift|time_trial|ramp` returns `{"workout": DSL}` for `pace plan set --workout`, with targets from the current LT1 record or the newest estimate; it makes no Garmin call.
+`--lt1-hr BPM` (drift only, 30 to 230) gives the HR-target form at that LT1 HR instead, whatever the current record: for F1 at a ramp's LT1 HR before its record is accepted, or at a drift's `retest_hr`.
 `zones add --source S [--date D] [--lt1-hr] [--lt1-pace] [--lt2-hr] [--lt2-pace] [--max-hr] [--rest-hr] [--method] [--confidence] [--activity ID]... [--notes]` returns `{"record", "current"}`.
 `--source` is required; a record needs at least one threshold value; a higher `--max-hr` raises `hr_max`.
 

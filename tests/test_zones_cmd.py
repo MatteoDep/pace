@@ -295,6 +295,19 @@ def test_test_workout_uses_current_record_and_estimates() -> None:
     assert est_ramp == thresholds.test_workout("ramp", lt1_record=None, estimate_lt1_hr=133, h2=None)
 
 
+def test_test_workout_drift_at_a_given_lt1_hr() -> None:
+    """F1 at the ramp's LT1 HR, or at a drift's retest_hr: neither is the current record."""
+    lab()  # current LT1 with a pace: the default drift targets that pace
+    assert "pace" in json.dumps(run("test-workout", "drift")["workout"])
+    out = run("test-workout", "drift", "--lt1-hr", "147")["workout"]
+    assert out == thresholds.test_workout("drift", lt1_record=None, estimate_lt1_hr=147, h2=None)
+    text = json.dumps(out)
+    assert '"hr": "144-150"' in text and '"pace"' not in text
+    fails("test-workout", "ramp", "--lt1-hr", "147")
+    fails("test-workout", "drift", "--lt1-hr", "29")
+    fails("test-workout", "drift", "--lt1-hr", "231")
+
+
 # --- estimate ---
 
 SUMMARY = {"date": TODAY.isoformat(), "lt1_hr": 141, "lt2_hr": 166, "lt2_pace": 250,

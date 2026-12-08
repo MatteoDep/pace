@@ -54,7 +54,7 @@ pace init ~/training --adopt
 
 Stop any `/loop` session and other pace processes first.
 The check for a running pace process is best effort.
-`--adopt` refuses to run when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, or when the folder already holds data.
+`--adopt` refuses to run when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, when the folder already holds data, or when what it would move includes a symlink the move would break.
 If a move fails half way, fix the cause the error names and run the same command again: it moves the rest.
 Until then, pace refuses to run other commands in the folder, and outside athlete folders.
 
@@ -69,7 +69,7 @@ Inside an athlete folder the login lives in `.pace/garmin`.
 Outside one it lives in `~/.garminconnect`.
 `GARMINTOKENS` overrides that path when set.
 `pace auth login` prints which folder it logs in for.
-`pace auth status` reports the `folder`, whether the folder's skills are current (`skills_current`) and the data directory in use (`pace_home`).
+`pace auth status` reports the `folder`, whether the folder's skills are current (`skills_current`), the data directory in use (`pace_home`) and the command that logs in where pace reads the tokens (`login_command`).
 
 An agent must never run `pace auth login`; it asks the user to.
 

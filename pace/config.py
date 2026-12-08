@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict
 from pace import folder
 
 
-
 def _cwd() -> Path | None:
     try:
         return Path.cwd()

@@ -738,6 +738,7 @@ Workout DSL (`zones test-workout drift`), one rule shared with the ramp (14.8):
 - current LT1 record with a pace: the steady step carries a pace target of that pace +/- 10 s/km, so the watch guides pace, not HR;
 - otherwise, the newest `estimates` entry with an `lt1_hr`: HR targets only, on the last 3 min of the warm-up (`lt1_hr` +/- 3 bpm), and a steady step with no target and the note "hold the pace reached at the end of the warm-up; let HR drift" (controller ruling);
 - with no estimate either: no targets, the warm-up note "build to conversational effort, RPE 3-4" and the steady note "conversational, constant pace".
+`--lt1-hr BPM` takes the second form at that HR, whatever the current record: F1 at a ramp's LT1 HR before its record is accepted (9a), or at a drift's `retest_hr` (edge-cases follow-up, 2026-12-08).
 Analysis: drift % = (EF_1 / EF_2 - 1) x 100 outdoors, (HR_2 / HR_1 - 1) x 100 on a treadmill; band 3.5-5% sets LT1 HR = HR_1 and LT1 pace = 1000 / speed_1; below 3.5% retest +5 bpm; above 5% retest -5 bpm.
 Confidence: medium when the verdict is "at LT1" with even pace, lowered to low when the newest F3 record of the last 28 days disagrees by more than 5 bpm (section 9a); otherwise the record is not created (the verdict only steers the next test).
 `zones analyze --save` therefore stores a record only for "at LT1" with even pace; any other verdict, or "at LT1" with "uneven pace", is refused with the verdict and the next-test suggestion.

@@ -180,6 +180,7 @@ async def test_missing_tokens_leave_the_login_command_to_the_hint(monkeypatch, t
     _raising_api(monkeypatch, FileNotFoundError("oauth1_token.json"))
     ok, _, err = await safe_call("get_activity", 1)
     assert not ok and err == ApiError("auth_required", "No valid tokens.")
+    monkeypatch.delenv("GARMINTOKENS", raising=False)
     monkeypatch.setattr("pace.config.FOLDER", tmp_path / "ath")
     assert f"cd {tmp_path / 'ath'} && pace auth login" in (PaceError.from_api(err).hint or "")
 

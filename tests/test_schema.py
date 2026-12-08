@@ -237,3 +237,17 @@ def test_exportable_flags_and_export_block() -> None:
 def test_exportable_static_names_exist() -> None:
     from pace.commands.schema import EXPORTABLE_STATIC
     assert EXPORTABLE_STATIC <= {c["name"] for c in build_schema(None)["commands"]}
+
+
+def test_static_entries_list_exactly_the_cli_options() -> None:
+    """A hand-written schema entry drifts from its command when a flag is added; the coach only reads the schema."""
+    from pace.commands.schema import STATIC_COMMANDS
+
+    root = get_command(app)
+    for entry in STATIC_COMMANDS:
+        cmd = root
+        for part in entry["name"].split():
+            assert isinstance(cmd, click.Group), entry["name"]
+            cmd = cmd.commands[part]
+        opts = {o for p in cmd.params if isinstance(p, click.Option) for o in p.opts if o.startswith("--")}
+        assert set(entry["flags"]) == opts - {"--help"}, entry["name"]

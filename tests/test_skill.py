@@ -377,7 +377,7 @@ def test_repo_links_point_at_files():
 
 def test_session_start_is_folder_aware():
     lines = SKILL.read_text().splitlines()
-    assert _line_with(lines, "cd <folder> && pace auth login")
+    assert _line_with(lines, "`login_command`", "pace auth status", "hint", "never run it yourself")
     assert _line_with(lines, "skills_current", "pace init", "next session")
     assert _line_with(lines, "`folder` is null", "athlete folder")
     assert _line_with(lines, "--adopt", "never")
@@ -385,12 +385,12 @@ def test_session_start_is_folder_aware():
     assert _line_with(lines, "did not finish", "message", "pace init <folder> --adopt", "stop")
 
 
-def test_every_login_instruction_names_the_folder():
-    # every skill line telling the user to run `pace auth login` also names the folder or the error's hint
+def test_every_login_instruction_names_where_the_command_comes_from():
+    # every skill line about `pace auth login` points at `login_command` or the error's hint, which name the folder
     for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
         for ln in f.read_text().splitlines():
-            if "auth login" in ln and "run" in ln:
-                assert "<folder>" in ln or "hint" in ln, (f.name, ln)
+            if "auth login" in ln:
+                assert "login_command" in ln or "hint" in ln, (f.name, ln)
 
 
 def test_intake_asks_for_devices():
@@ -408,8 +408,12 @@ def test_lt1_test_choice_follows_the_methods_doc():
     for f in (SKILL, COACHING):
         text = f.read_text()
         _line_with(text.splitlines(), "F3", "first", "F1", "at the ramp's LT1 HR", "no chest strap",
-                   "marked unreliable", "alone", "evidence grade")
+                   "marked unreliable", "alone", "evidence grade", "--lt1-hr", "unset", "ask")
         assert "offer F1 or" not in text, f.name
+
+
+def test_drift_retest_has_its_command():
+    assert _line_with(SKILL.read_text().splitlines(), "retest_hr", "pace zones test-workout drift --lt1-hr")
 
 
 def test_session_start_asks_about_the_folder_before_login_and_intake():

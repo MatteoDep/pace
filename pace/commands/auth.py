@@ -7,8 +7,8 @@ import typer
 
 from pace import auth as auth_mod
 from pace import config
+from pace.envelope import Result, login_command, run
 from pace.initfolder import default_data_note, skills_current
-from pace.envelope import Result, run
 
 app = typer.Typer(no_args_is_help=True, help="Authentication and token management.")
 
@@ -23,7 +23,7 @@ def status() -> None:
                        "oauth2_expires_at": s["oauth2_expires_at"],
                        "folder": str(folder) if folder else None,
                        "skills_current": skills_current(folder) if folder else None,
-                       "pace_home": str(config.PACE_HOME)})
+                       "pace_home": str(config.PACE_HOME), "login_command": login_command()})
 
     run("auth status", {}, work)
 

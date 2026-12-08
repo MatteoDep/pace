@@ -95,6 +95,7 @@ With no athlete folder above the current directory, behavior is exactly today's.
 
 - With DIR: DIR is created if missing, then set up.
   Refused for `$HOME`, the filesystem root, and a DIR inside another athlete folder.
+  When it creates a folder, also refused for a DIR with an athlete folder among its subdirectories or theirs (two levels bound the cost; edge-cases follow-up, 2026-12-08).
 - Without DIR: refreshes the athlete folder the current directory is in.
   Outside an athlete folder it is an error, so a stray `pace init` never turns the current directory (a repo, say) into an athlete folder; `pace init .` is the explicit form.
 - Writes the marker, `.pace/.gitignore`, and creates `.pace/` and `.pace/garmin/` with mode 0700.

@@ -26,10 +26,10 @@ REAL_HOME = Path.home().resolve()
 _adopt = initfolder._adopt
 
 
-def guarded_adopt(home, data_dir):
+def guarded_adopt(home, data_dir, resuming):
     if Path(home).resolve() == REAL_HOME:
         raise AssertionError("test reached pace init --adopt on the real home: pass home= inside tmp_path")
-    return _adopt(home, data_dir)
+    return _adopt(home, data_dir, resuming)
 
 
 @pytest.fixture(autouse=True)
