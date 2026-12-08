@@ -7,8 +7,8 @@ is written through a symlink: the files are created with O_EXCL, a symlink in th
 rmdir only. Adopt keeps a journal, adopting.json naming the folder, in ~/.pace and in the folder's .pace from
 before its first move until its last: a rerun after a stop moves the rest, a fresh adopt into another folder is
 refused, an adopt that finds the ~/.pace journal already there when it starts moves nothing (the O_EXCL create
-is the mutex between two adopts), and pace refuses other commands whose data directory holds it (cli._root,
-envelope)."""
+is the mutex between two adopts; the folder it made stays empty, and a later --adopt fills it), and pace refuses
+other commands whose data directory holds it (cli._root, envelope)."""
 
 import fcntl
 import json
