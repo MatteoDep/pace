@@ -22,7 +22,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | activity | `pace activity effort` | id | (G) Set RPE (1-10) and/or feel on one activity. |
 | activity | `pace activity export` | id | Download one activity file (FIT, GPX, ...). |
 | activity | `pace activity export-range` | date | Download every activity in a range into a folder. |
-| auth | `pace auth status` | none | Are Garmin tokens present, which athlete folder is in use (`folder`), and are its skills current (`skills_current`)? If not logged in, the user runs `cd <folder> && pace auth login` (plain `pace auth login` when `folder` is null). |
+| auth | `pace auth status` | none | Are Garmin tokens present, which athlete folder is in use (`folder`), and are its skills current (`skills_current`)? If not logged in, the user runs its `login_command` (such as `cd <folder> && pace auth login`). |
 | auth | `pace auth logout` | none | Delete the cached tokens. |
 | cache | `pace cache stats` | none | How big is the local cache? |
 | cache | `pace cache path` | none | Where is the cache database? |

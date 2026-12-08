@@ -261,8 +261,9 @@ The journal in `~/.pace` is never moved.
 
 ### `auth status` fields
 
-`pace auth status` adds `folder` (the athlete folder, or `null`), `skills_current` (whether the folder's copied skills match the installed pace; `null` outside a folder) and `pace_home` (the data directory in use).
-Inside a folder, the `auth_required` hint names `cd <folder> && pace auth login`.
+`pace auth status` adds `folder` (the athlete folder, or `null`), `skills_current` (whether the folder's copied skills match the installed pace; `null` outside a folder), `pace_home` (the data directory in use) and `login_command`.
+`login_command` stores the tokens where pace reads them: `GARMINTOKENS=<absolute path> pace auth login` when `GARMINTOKENS` is set to anything but the folder's own `.pace/garmin`, else `cd <folder> && pace auth login` in a folder, else `pace auth login`.
+The `auth_required` hint names the same command.
 
 ## Diary
 

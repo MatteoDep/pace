@@ -377,7 +377,7 @@ def test_repo_links_point_at_files():
 
 def test_session_start_is_folder_aware():
     lines = SKILL.read_text().splitlines()
-    assert _line_with(lines, "cd <folder> && pace auth login")
+    assert _line_with(lines, "`login_command`", "pace auth status", "hint", "never run it yourself")
     assert _line_with(lines, "skills_current", "pace init", "next session")
     assert _line_with(lines, "`folder` is null", "athlete folder")
     assert _line_with(lines, "--adopt", "never")
@@ -385,12 +385,12 @@ def test_session_start_is_folder_aware():
     assert _line_with(lines, "did not finish", "message", "pace init <folder> --adopt", "stop")
 
 
-def test_every_login_instruction_names_the_folder():
-    # every skill line telling the user to run `pace auth login` also names the folder or the error's hint
+def test_every_login_instruction_names_where_the_command_comes_from():
+    # every skill line about `pace auth login` points at `login_command` or the error's hint, which name the folder
     for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
         for ln in f.read_text().splitlines():
-            if "auth login" in ln and "run" in ln:
-                assert "<folder>" in ln or "hint" in ln, (f.name, ln)
+            if "auth login" in ln:
+                assert "login_command" in ln or "hint" in ln, (f.name, ln)
 
 
 def test_intake_asks_for_devices():

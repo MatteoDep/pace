@@ -69,7 +69,7 @@ Inside an athlete folder the login lives in `.pace/garmin`.
 Outside one it lives in `~/.garminconnect`.
 `GARMINTOKENS` overrides that path when set.
 `pace auth login` prints which folder it logs in for.
-`pace auth status` reports the `folder`, whether the folder's skills are current (`skills_current`) and the data directory in use (`pace_home`).
+`pace auth status` reports the `folder`, whether the folder's skills are current (`skills_current`), the data directory in use (`pace_home`) and the command that logs in where pace reads the tokens (`login_command`).
 
 An agent must never run `pace auth login`; it asks the user to.
 

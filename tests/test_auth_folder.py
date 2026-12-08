@@ -1,5 +1,6 @@
 import json
 import shlex
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -37,8 +38,45 @@ def test_auth_status_reports_folder_and_skill_freshness(tmp_path, monkeypatch):
     assert data["skills_current"] is None
 
 
+@pytest.mark.parametrize("case", ["folder_own_store", "folder_store_given_relative", "folder_env_elsewhere",
+                                  "folder_env_relative", "no_folder", "no_folder_env"])
+def test_login_command_logs_in_where_pace_reads_the_tokens(monkeypatch, tmp_path, case):
+    """The hint and `auth status` give one command; with GARMINTOKENS winning, a `cd` would log in elsewhere."""
+    ath = tmp_path / "my ath"
+    own, elsewhere = ath / ".pace" / "garmin", tmp_path / "tok ens"
+    monkeypatch.chdir(tmp_path)
+    folder, env, store = {
+        "folder_own_store": (ath, None, own),
+        "folder_store_given_relative": (ath, "my ath/.pace/garmin", "my ath/.pace/garmin"),
+        "folder_env_elsewhere": (ath, str(elsewhere), elsewhere),
+        "folder_env_relative": (ath, "tok ens", "tok ens"),
+        "no_folder": (None, None, tmp_path / ".garminconnect"),
+        "no_folder_env": (None, str(elsewhere), elsewhere),
+    }[case]
+    monkeypatch.setattr(config, "FOLDER", folder)
+    monkeypatch.setattr(config, "TOKEN_STORE", Path(store))  # as config resolves it: a relative value stays relative
+    if env is None:
+        monkeypatch.delenv("GARMINTOKENS", raising=False)
+    else:
+        monkeypatch.setenv("GARMINTOKENS", env)
+    expected = {
+        "folder_own_store": f"cd {shlex.quote(str(ath))} && pace auth login",
+        "folder_store_given_relative": f"cd {shlex.quote(str(ath))} && pace auth login",
+        "folder_env_elsewhere": f"GARMINTOKENS={shlex.quote(str(elsewhere))} pace auth login",
+        "folder_env_relative": f"GARMINTOKENS={shlex.quote(str(elsewhere))} pace auth login",
+        "no_folder": "pace auth login",
+        "no_folder_env": f"GARMINTOKENS={shlex.quote(str(elsewhere))} pace auth login",
+    }[case]
+    assert PaceError("auth_required", "x").hint == (f"Ask the user to run `{expected}` in their own terminal "
+                                                    "(interactive MFA). Do not run it yourself.")
+    assert PaceError("auth_required", "x", hint="given").hint == "given"
+    monkeypatch.setattr(config, "PACE_HOME", tmp_path / "data")
+    assert json.loads(runner.invoke(app, ["auth", "status"]).output)["data"]["login_command"] == expected
+
+
 def test_auth_required_hint_names_the_folder(monkeypatch, tmp_path):
     ath = tmp_path / "my ath"
+    monkeypatch.delenv("GARMINTOKENS", raising=False)
     monkeypatch.setattr(config, "FOLDER", ath)
     assert f"cd {shlex.quote(str(ath))} && pace auth login" in PaceError("auth_required", "x").hint
     monkeypatch.setattr(config, "FOLDER", None)
