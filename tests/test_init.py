@@ -726,12 +726,114 @@ def test_login_only_adopt_journals_in_a_made_home_data_dir(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("content", ["", "theirs\n", '{"folder": ""}'])
-def test_unreadable_home_journal_is_no_unfinished_adopt_and_is_kept(tmp_path, content):
-    """A file pace cannot read is not taken for an adopt into the home, and is not removed either."""
+def test_unreadable_home_journal_is_no_unfinished_adopt_but_holds_off_adopt(tmp_path, content):
+    """A file pace cannot read is not taken for an adopt into the home, nor removed: an adopt mid-write looks the
+    same, so a new adopt moves nothing and says how to clear a stale one."""
     h = _home_data(tmp_path)
     (h / ".pace" / "adopting.json").write_text(content)
     ath = tmp_path / "ath"
+    before = _snapshot(h)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and f"remove {h / '.pace' / 'adopting.json'}" in (err.value.hint or "")
+    assert _snapshot(h) == before and not adopt_pending(ath)
+    (h / ".pace" / "adopting.json").unlink()
     r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
-    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"]
-    assert r["left_behind"] == [str(h / ".pace")] and (h / ".pace" / "adopting.json").read_text() == content
-    assert not adopt_pending(ath)
+    assert r["adopted"] == ["dashboard", "diary.json", "fit", "garmin", "plan.json"] and not adopt_pending(ath)
+
+
+# --- adopt: links, a concurrent adopt, the ~/.pace journal ---
+
+@pytest.mark.parametrize("which", ["login", "entry"])
+def test_adopt_refuses_a_relative_link_it_would_move(tmp_path, which):
+    """Moved into the folder, a relative link would point somewhere else, or nowhere."""
+    h = _home_data(tmp_path)
+    if which == "login":
+        (h / "dotfiles").mkdir()
+        shutil.move(h / ".garminconnect", h / "dotfiles" / "garminconnect")
+        link = h / ".garminconnect"
+        link.symlink_to(Path("dotfiles") / "garminconnect")
+    else:
+        (h / "store" / "charts").mkdir(parents=True)
+        link = h / ".pace" / "charts"
+        link.symlink_to(Path("..") / "store" / "charts")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and str(link) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_adopt_moves_an_absolute_link_and_empties_a_linked_home_pace(tmp_path):
+    h = _home_data(tmp_path)
+    real = tmp_path / "real-pace"
+    shutil.move(h / ".pace", real)
+    (h / ".pace").symlink_to(real)
+    (tmp_path / "store" / "charts").mkdir(parents=True)
+    (tmp_path / "store" / "charts" / "a.png").write_bytes(b"png")
+    (real / "charts").symlink_to(tmp_path / "store" / "charts")
+    ath = tmp_path / "ath"
+    r = init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert "charts" in r["adopted"] and (ath / ".pace" / "charts" / "a.png").read_bytes() == b"png"
+    assert r["left_behind"] == [str(h / ".pace")]  # rmdir does not remove a link; its target is emptied
+    assert list(real.iterdir()) == [] and not adopt_pending(ath)
+
+
+@pytest.mark.parametrize("named", ["another_folder", "this_folder"])
+def test_adopt_is_busy_when_another_starts_after_its_checks(tmp_path, monkeypatch, named):
+    """Two adopts at once: the one that finds the ~/.pace journal already there moves nothing."""
+    h = _home_data(tmp_path)
+    ath = tmp_path / "ath"
+    check = initfolder._check_adopt
+
+    def check_then_another_starts(folder, home, env):
+        resuming = check(folder, home, env)
+        started = tmp_path / "other" if named == "another_folder" else folder
+        (home / ".pace" / "adopting.json").write_text(json.dumps({"folder": str(started)}) + "\n")
+        return resuming
+
+    monkeypatch.setattr(initfolder, "_check_adopt", check_then_another_starts)
+    before = _snapshot(h)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and "moved nothing" in err.value.message
+    after = _snapshot(h)
+    assert initfolder.adopt_target(h / ".pace") == (tmp_path / "other" if named == "another_folder" else ath)
+    after.pop(".pace/adopting.json")  # the other adopt's journal is left alone
+    assert after == before and not adopt_pending(ath) and _held(ath) == []
+
+
+@pytest.mark.parametrize("fails", ["mkdir", "journal"])
+def test_adopt_that_cannot_write_the_home_journal_moves_nothing(tmp_path, monkeypatch, fails):
+    h = tmp_path / "h"
+    (h / ".garminconnect").mkdir(parents=True)  # a login-only home: adopt makes ~/.pace for its journal
+    (h / ".garminconnect" / "oauth1_token.json").write_text('{"synthetic": 1}')
+    ath = tmp_path / "ath"
+    real_mkdir, real_write = Path.mkdir, initfolder._write_new
+
+    def mkdir(self, *args, **kwargs):
+        if self == h / ".pace":
+            raise PermissionError(13, "Permission denied")
+        return real_mkdir(self, *args, **kwargs)
+
+    def write_new(path, data):
+        if path == h / ".pace" / "adopting.json":
+            raise PermissionError(13, "Permission denied")
+        return real_write(path, data)
+
+    if fails == "mkdir":
+        monkeypatch.setattr(Path, "mkdir", mkdir)
+    else:
+        monkeypatch.setattr(initfolder, "_write_new", write_new)
+    with pytest.raises(PaceError) as err:
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "internal" and "Nothing was moved" in err.value.message
+    assert not adopt_pending(ath) and not (h / ".pace").exists()
+    assert (h / ".garminconnect" / "oauth1_token.json").exists()
+    monkeypatch.setattr(Path, "mkdir", real_mkdir)
+    monkeypatch.setattr(initfolder, "_write_new", real_write)
+    assert init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"] == ["garmin"]
+
+
+def _held(folder: Path) -> list[str]:
+    return initfolder._held(folder / ".pace")

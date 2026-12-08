@@ -244,10 +244,11 @@ It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/
 A file or other non-directory at a managed skill path is removed like an outdated skill.
 
 `--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
-It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data; a rerun after a stop is the exception, below.
+It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, when the folder already holds data (a rerun after a stop is the exception, below), and when an entry of `~/.pace` or `~/.garminconnect` itself is a symlink with a relative target (it would point elsewhere once moved; an absolute link moves as it is).
 It refuses as busy when another pace process holds a lock; the check is best effort, so stop any `/loop` session first.
+It also stops as busy (`internal`, nothing moved) when it finds `~/.pace/adopting.json` already there as it starts (another adopt is running, or stopped), unless it resumes the adopt that file names.
 `--adopt` is a human step and the coach never runs it.
-Adopt writes the journal into the folder's `.pace` and into `~/.pace` (made for it when only the login moves) before its first move, and removes both after the last.
+Adopt writes the journal into `~/.pace` (made for it when only the login moves; a failure there stops it with `internal` before anything moved), then into the folder's `.pace`, before its first move, and removes both after the last.
 While `~/.pace` names an unfinished adopt into another folder, `--adopt` refuses and names that folder's rerun.
 When a move fails, or finds its destination already taken, adopt stops with `internal`: the message lists what this run moved and what is left in `~/.pace` and `~/.garminconnect`, and the hint says to fix the cause and run `pace init DIR --adopt` again, or how to finish by hand.
 The rerun finds the journal: it accepts a folder that holds data and sources with nothing left to move, holds the folder's lock files as well as those under `~/.pace`, and refuses (`bad_args`, before any write) when an entry left to move already exists in the folder.
