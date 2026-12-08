@@ -775,6 +775,33 @@ def test_adopt_moves_a_link_to_a_sibling_that_moves_with_it(tmp_path):
     assert (ath / ".pace" / "current.json").read_text() == '{"entries": []}'
 
 
+def test_rerun_moves_a_sibling_link_whose_target_moved_before_the_stop(tmp_path, monkeypatch):
+    """After the stop the link dangles in ~/.pace; moving it next to its target repairs it, so the rerun moves it."""
+    h = _home_data(tmp_path)
+    (h / ".pace" / "zcurrent.json").symlink_to("diary.json")  # sorts after diary.json, which the first run moves
+    ath = tmp_path / "ath"
+    real_move = _stop_at(monkeypatch, "zcurrent.json")
+    with pytest.raises(PaceError):
+        init_folder(ath, True, cwd=tmp_path, home=h, env={})
+    monkeypatch.setattr(initfolder.shutil, "move", real_move)
+    assert "zcurrent.json" in init_folder(ath, True, cwd=tmp_path, home=h, env={})["adopted"]
+    assert (ath / ".pace" / "zcurrent.json").read_text() == '{"entries": []}'
+
+
+def test_adopt_refuses_a_link_into_a_linked_home_pace_by_its_real_path(tmp_path):
+    """With ~/.pace a link, adopt empties its target: an absolute link spelled with the real path would dangle."""
+    h = _home_data(tmp_path)
+    real = tmp_path / "real-pace"
+    shutil.move(h / ".pace", real)
+    (h / ".pace").symlink_to(real)
+    (real / "current.json").symlink_to(real / "diary.json")
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        init_folder(tmp_path / "ath", True, cwd=tmp_path, home=h, env={})
+    assert err.value.code == "bad_args" and "current.json" in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
 def test_adopt_moves_an_absolute_link_and_empties_a_linked_home_pace(tmp_path):
     h = _home_data(tmp_path)
     real = tmp_path / "real-pace"

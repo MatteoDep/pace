@@ -140,4 +140,6 @@ Then an implementation review on fable, then the PR.
   Two runs of the same `--adopt` at once still race into that one folder (a live journal cannot be told from a stale one); nothing splits, and CONTRACT says so.
 - Item 8: `_write_new` removes a file it created when the write then fails (a full disk), so a failed journal write leaves no empty journal that would make the rerun busy, and the `~/.pace` made for it can be removed.
 - `_inner_folder` uses `os.scandir` (one stat per entry); `HINTS["auth_required"]` matches the default hint; two comments corrected.
+- After the re-review, `_breaks` maps targets by source directory instead of by the entries left to move: on a rerun after a stop, a sibling link whose target the first run moved was refused, leaving the adopt stuck.
+  It also checks `~/.pace` by its real path, so an absolute link into a symlinked `~/.pace`'s target is refused.
 - Kept: a symlinked `.pace/.gitignore` is refused on refresh too, since the login would not be ignored in a versioned folder either way.

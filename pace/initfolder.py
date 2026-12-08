@@ -205,7 +205,7 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> bool:
                                     f"or for the login from {login}. Move it away and retry.")
     dest = folder / DATA_DIR
     moves = [(p, dest / p.name) for p in entries] + ([(login, dest / TOKENS_DIR)] if has_login else [])
-    if broken := [f"{src} -> {os.readlink(src)}" for src, dst in moves if src.is_symlink() and _breaks(src, dst, moves)]:
+    if broken := [f"{src} -> {os.readlink(src)}" for src, dst in moves if src.is_symlink() and _breaks(src, dst, home, dest)]:
         raise PaceError("bad_args", f"{'; '.join(broken)}: moved into the folder, this symlink would point somewhere "
                                     "else. Replace it with what it points to and retry.")
     if resuming:
@@ -220,14 +220,16 @@ def _check_adopt(folder: Path, home: Path, env: Mapping[str, str]) -> bool:
     return resuming
 
 
-def _breaks(link: Path, dst: Path, moves: list[tuple[Path, Path]]) -> bool:
-    """Whether the symlink `link`, moved to `dst`, would stop pointing at its target (or at the target's moved copy,
-    when the target moves too). Paths are compared lexically: a relative link to a sibling that moves with it is
-    fine, a relative one to outside the move or an absolute one into it is not. Links inside a moved directory are
-    not checked."""
+def _breaks(link: Path, dst: Path, home: Path, dest: Path) -> bool:
+    """Whether the symlink `link`, moved to `dst`, would stop pointing where its target is once adopt is done: what
+    is under ~/.pace ends under dest (also when an earlier run moved it), what is under ~/.garminconnect under
+    dest/garmin, anything else stays. Lexical, with ~/.pace also by its real path (adopt empties a linked ~/.pace's
+    target). A relative link to a sibling is fine, a relative one to outside or an absolute one into ~/.pace is not.
+    Links inside a moved directory are not checked."""
     target = Path(os.readlink(link))
     now, after = Path(os.path.normpath(link.parent / target)), Path(os.path.normpath(dst.parent / target))
-    for src, moved in moves:
+    data = home / ".pace"
+    for src, moved in ((data, dest), (data.resolve(), dest), (home / ".garminconnect", dest / TOKENS_DIR)):
         if now.is_relative_to(src):
             return after != moved / now.relative_to(src)
     return after != now

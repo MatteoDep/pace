@@ -244,7 +244,7 @@ It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/
 A file or other non-directory at a managed skill path is removed like an outdated skill.
 
 `--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
-It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, when the folder already holds data (a rerun after a stop is the exception, below), and when an entry of `~/.pace`, or `~/.garminconnect` itself, is a symlink the move would break: a relative link to something that does not move with it, or an absolute link into what moves (a link to a sibling that moves too is fine; links inside a moved directory are not checked).
+It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, when the folder already holds data (a rerun after a stop is the exception, below), and when an entry of `~/.pace`, or `~/.garminconnect` itself, is a symlink the move would break: a relative link to something that does not move with it, or an absolute link into what moves (a link to a sibling that moves too is fine, also on a rerun after a stop; links inside a moved directory are not checked).
 It refuses as busy when another pace process holds a lock; the check is best effort, so stop any `/loop` session first.
 It also stops as busy (`internal`, nothing moved) when it finds `~/.pace/adopting.json` already there as it starts (another adopt is running, or stopped), unless it resumes the adopt that file names.
 So two fresh adopts at once cannot split the data between two folders; two runs of the same `pace init DIR --adopt` at once still race into that one folder, and one of them can stop with an error while the other finishes.
