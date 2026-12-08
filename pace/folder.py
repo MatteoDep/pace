@@ -19,7 +19,7 @@ class Paths(NamedTuple):
     folder: Path | None
 
 
-def _is_folder(d: Path) -> bool:
+def is_folder(d: Path) -> bool:
     """`d/.pace` is a real directory (lstat: a planted link to one of our own folders does not count) that the
     current user owns, and it holds the marker."""
     try:
@@ -32,7 +32,7 @@ def _is_folder(d: Path) -> bool:
 def find_folder(start: Path) -> Path | None:
     """Nearest directory at or above `start` whose `.pace` is a real, owned directory holding `folder.json`."""
     for d in (start, *start.parents):
-        if _is_folder(d):
+        if is_folder(d):
             return d
     return None
 

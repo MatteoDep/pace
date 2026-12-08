@@ -142,10 +142,87 @@ def test_dangling_claude_md_link_is_kept(tmp_path):
     ath = tmp_path / "ath"
     (ath / ".pace").mkdir(parents=True)
     (ath / "CLAUDE.md").symlink_to(tmp_path / "missing.md")
-    (ath / ".pace" / ".gitignore").symlink_to(tmp_path / "missing-gitignore")
     assert _init(tmp_path, ath)["claude_md"] == "kept"
-    assert not (tmp_path / "missing.md").exists() and not (tmp_path / "missing-gitignore").exists()
-    assert (ath / "CLAUDE.md").is_symlink() and (ath / ".pace" / ".gitignore").is_symlink()
+    assert not (tmp_path / "missing.md").exists()
+    assert (ath / "CLAUDE.md").is_symlink()
+
+
+@pytest.mark.parametrize(("name", "kind"), [("folder.json", "dir"), ("folder.json", "dangling"), ("folder.json", "fifo"),
+                                            (".gitignore", "dir"), (".gitignore", "dangling"), (".gitignore", "link")])
+def test_marker_or_gitignore_that_is_not_a_regular_file_is_refused(tmp_path, name, kind):
+    """A marker that is not a file would leave a folder pace never finds; git does not follow a .gitignore link."""
+    ath = tmp_path / "ath"
+    p = ath / ".pace" / name
+    p.parent.mkdir(parents=True)
+    (tmp_path / "real").write_text("garmin/\n")
+    if kind == "dir":
+        p.mkdir()
+    elif kind == "fifo":
+        os.mkfifo(p)
+    else:
+        p.symlink_to(tmp_path / ("missing" if kind == "dangling" else "real"))
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        _init(tmp_path, ath)
+    assert err.value.code == "bad_args" and str(p) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+def test_marker_link_to_a_file_still_makes_a_folder(tmp_path):
+    ath = tmp_path / "ath"
+    (ath / ".pace").mkdir(parents=True)
+    (tmp_path / "marker.json").write_text("{}")
+    (ath / ".pace" / "folder.json").symlink_to(tmp_path / "marker.json")
+    assert _init(tmp_path, ath)["created"] is False
+    assert find_folder(ath) == ath
+
+
+def test_relative_target_resolves_against_the_given_cwd(tmp_path, monkeypatch):
+    process_cwd, given_cwd = tmp_path / "process", tmp_path / "given"
+    process_cwd.mkdir()
+    given_cwd.mkdir()
+    monkeypatch.chdir(process_cwd)
+    r = init_folder(Path("ath"), False, cwd=given_cwd, home=tmp_path / "h", env={})
+    assert r["folder"] == str(given_cwd / "ath") and list(process_cwd.iterdir()) == []
+
+
+def test_special_file_at_a_managed_skill_path_is_replaced(tmp_path):
+    ath = tmp_path / "ath"
+    (ath / ".claude" / "skills").mkdir(parents=True)
+    os.mkfifo(ath / ".claude" / "skills" / "pace")
+    _init(tmp_path, ath)
+    assert skills_current(ath) is True
+
+
+@pytest.mark.parametrize("below", ["inner", "d/inner"])
+def test_athlete_folder_up_to_two_levels_below_is_refused(tmp_path, below):
+    outer = tmp_path / "outer"
+    _init(tmp_path, outer / below)
+    before = _snapshot(tmp_path)
+    with pytest.raises(PaceError) as err:
+        _init(tmp_path, outer)
+    assert err.value.code == "bad_args" and str(outer / below) in err.value.message
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("where", ["three_levels", "under_a_dot_dir", "behind_a_link"])
+def test_athlete_folder_deeper_hidden_or_linked_below_does_not_block(tmp_path, where):
+    outer = tmp_path / "outer"
+    if where == "behind_a_link":
+        _init(tmp_path, tmp_path / "elsewhere" / "inner")
+        outer.mkdir()
+        (outer / "link").symlink_to(tmp_path / "elsewhere" / "inner")
+    else:
+        _init(tmp_path, outer / ("a/b/inner" if where == "three_levels" else ".x/inner"))
+    assert _init(tmp_path, outer)["created"] is True
+
+
+def test_refresh_does_not_look_below(tmp_path):
+    outer = tmp_path / "outer"
+    _init(tmp_path, outer)
+    (outer / "inner" / ".pace").mkdir(parents=True)  # moved there by hand: refresh leaves it to the user
+    (outer / "inner" / ".pace" / "folder.json").write_text("{}")
+    assert _init(tmp_path, outer)["created"] is False
 
 
 @pytest.mark.parametrize("level", [".pace", ".claude", ".claude/skills"])
@@ -386,6 +463,18 @@ def test_fresh_folder_is_not_logged_in(tmp_path, monkeypatch):
     monkeypatch.setattr("pace.config.TOKEN_STORE", ath / ".pace" / "garmin")
     doc = json.loads(runner.invoke(app, ["auth", "status"]).stdout)
     assert doc["ok"] and doc["data"]["logged_in"] is False
+
+
+def test_cli_refuses_an_empty_dir(tmp_path, monkeypatch):
+    """`pace init "$UNSET"` must not turn the current directory into a folder."""
+    work = tmp_path / "h" / "work"
+    work.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    monkeypatch.chdir(work)
+    res = runner.invoke(app, ["init", ""])
+    doc = json.loads(res.stdout)
+    assert res.exit_code == 2 and doc["error"]["code"] == "bad_args" and "`.`" in doc["error"]["message"]
+    assert list(work.iterdir()) == []
 
 
 def test_cli_init_envelope_and_tilde(tmp_path, monkeypatch):

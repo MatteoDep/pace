@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from pace.envelope import PaceError
-from pace.folder import ADOPTING, DATA_DIR, MARKER, TOKENS_DIR, adopt_pending, adopt_target, find_folder
+from pace.folder import ADOPTING, DATA_DIR, MARKER, TOKENS_DIR, adopt_pending, adopt_target, find_folder, is_folder
 
 MANAGED = ("pace", "dash")
 GITIGNORE = "garmin/\ncache.db*\n*.lock\n*.tmp\n"
@@ -87,10 +87,10 @@ def _write_skills(folder: Path) -> tuple[str, list[str]]:
             replaced.append(str(link))
     for n in MANAGED:
         p = skills / n
-        if p.is_file():
-            p.unlink()
-        elif p.is_dir():
+        if p.is_dir():
             shutil.rmtree(p)
+        elif p.exists():  # a file, a fifo or another special file: the path is pace's (links went above)
+            p.unlink()
     skills.mkdir(parents=True, exist_ok=True)
     with resources.as_file(resources.files("pace") / "skills") as pkg:
         for n in MANAGED:
@@ -132,6 +132,34 @@ def _check_target(folder: Path, home: Path, given: bool) -> None:
         if not p.is_symlink() and p.exists() and not p.is_dir():
             raise PaceError("bad_args", f"{p} exists and is not a directory; pace init needs a directory there. "
                                         "Move it away and retry.")
+    marker, ignore = folder / DATA_DIR / MARKER, folder / DATA_DIR / ".gitignore"
+    if (marker.exists() or marker.is_symlink()) and not marker.is_file():  # a link to a file is a marker
+        raise PaceError("bad_args", f"{marker} exists and is not a file, so pace would never find this folder. "
+                                    "Move it away and retry.")
+    if ignore.is_symlink() or (ignore.exists() and not ignore.is_file()):
+        raise PaceError("bad_args", f"{ignore} is not a regular file, and git does not follow a symlinked .gitignore: "
+                                    "the Garmin login would not be ignored. Move it away and retry.")
+    if given and folder.is_dir() and not is_folder(folder) and (inner := _inner_folder(folder)) is not None:
+        raise PaceError("bad_args", f"{folder} contains the athlete folder {inner}; athlete folders do not nest.")
+
+
+def _inner_folder(folder: Path) -> Path | None:
+    """An athlete folder among folder's subdirectories or theirs, not under a dot name nor through a link (two levels
+    bound the cost on a big tree)."""
+    level = [folder]
+    for _ in range(2):
+        below = []
+        for d in level:
+            try:
+                subs = sorted(p for p in d.iterdir()
+                              if not p.name.startswith(".") and not p.is_symlink() and p.is_dir())
+            except OSError:
+                continue
+            if found := next((s for s in subs if is_folder(s)), None):
+                return found
+            below += subs
+        level = below
+    return None
 
 
 def _held(dest: Path) -> list[str]:
@@ -326,7 +354,7 @@ def init_folder(target: Path | None, adopt: bool, *, cwd: Path, home: Path,
                                         "creates one at DIR; `pace init .` makes the current directory one.")
         folder = found.resolve()
     else:
-        folder = target.expanduser().resolve()
+        folder = (cwd / target.expanduser()).resolve()
     _check_target(folder, home, given=target is not None)
     if adopt:
         _check_adopt(folder, home, env)

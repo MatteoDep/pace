@@ -238,8 +238,10 @@ When `.claude`, `.claude/skills` or a managed skill directory is a symlink, it r
 It writes `CLAUDE.md` from a template and keeps an existing one.
 Without `DIR` it refreshes the folder the current directory is in; outside one that is an error, and `pace init .` creates a folder in the current directory.
 It never creates `.pace/garmin/`: `pace auth login` does.
-It refuses the home directory, an ancestor of home, a filesystem root, a file, a folder inside another athlete folder, and a symlinked `.pace`.
-It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`; every refusal comes before the first write.
+It refuses an empty `DIR`, the home directory, an ancestor of home, a filesystem root, a file, a folder inside another athlete folder, and a symlinked `.pace`.
+When creating a folder, it also refuses one with an athlete folder among its subdirectories or theirs (not under a name starting with `.`, nor through a symlink); a refresh does not look below.
+It also refuses a file or other non-directory at `.pace`, `.claude` or `.claude/skills`, a `.pace/folder.json` that is not a file (or a link to one), and a `.pace/.gitignore` that is a symlink or not a regular file (git does not follow a symlinked `.gitignore`); every refusal comes before the first write.
+A file or other non-directory at a managed skill path is removed like an outdated skill.
 
 `--adopt` moves `~/.pace` and `~/.garminconnect` into the folder.
 It refuses when `PACE_HOME` or `GARMINTOKENS` is set, when there is nothing to move, and when the folder already holds data; a rerun after a stop is the exception, below.
