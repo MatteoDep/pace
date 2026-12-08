@@ -679,6 +679,7 @@ The due rule counts a `race_tt` record as an LT2 field test; a `race_cs` record 
 ### `zones test-workout`, `add`
 
 `zones test-workout drift|time_trial|ramp` returns `{"workout": DSL}` for `pace plan set --workout`, with targets from the current LT1 record or the newest estimate; it makes no Garmin call.
+`--lt1-hr BPM` (drift only, 30 to 230) gives the HR-target form at that LT1 HR instead, whatever the current record: for F1 at a ramp's LT1 HR before its record is accepted, or at a drift's `retest_hr`.
 `zones add --source S [--date D] [--lt1-hr] [--lt1-pace] [--lt2-hr] [--lt2-pace] [--max-hr] [--rest-hr] [--method] [--confidence] [--activity ID]... [--notes]` returns `{"record", "current"}`.
 `--source` is required; a record needs at least one threshold value; a higher `--max-hr` raises `hr_max`.
 

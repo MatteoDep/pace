@@ -408,8 +408,12 @@ def test_lt1_test_choice_follows_the_methods_doc():
     for f in (SKILL, COACHING):
         text = f.read_text()
         _line_with(text.splitlines(), "F3", "first", "F1", "at the ramp's LT1 HR", "no chest strap",
-                   "marked unreliable", "alone", "evidence grade")
+                   "marked unreliable", "alone", "evidence grade", "--lt1-hr", "unset", "ask")
         assert "offer F1 or" not in text, f.name
+
+
+def test_drift_retest_has_its_command():
+    assert _line_with(SKILL.read_text().splitlines(), "retest_hr", "pace zones test-workout drift --lt1-hr")
 
 
 def test_session_start_asks_about_the_folder_before_login_and_intake():

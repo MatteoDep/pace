@@ -99,7 +99,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | zones | `pace zones show` | none | What are the current LT1 and LT2, the zones, `in_sync` with the watch, and is anything `due`? |
 | zones | `pace zones estimate` | none | (L) What do my recent runs say about LT1 and LT2? `--save` stores the record. |
 | zones | `pace zones analyze` | id | (L) What did this field test (drift, time_trial, ramp) or race effort (race, `--laps A-B`) show? `--save` stores the record. |
-| zones | `pace zones test-workout` | none | Which workout DSL runs this field test? |
+| zones | `pace zones test-workout` | none | Which workout DSL runs this field test? `--lt1-hr BPM` (drift only) targets a given LT1 HR: a ramp's, or a drift's `retest_hr`. |
 | zones | `pace zones add` | none | (L) Record a threshold record (lab values as reported). |
 | zones | `pace zones accept` | none | (L) Make a record current (all thresholds, or `--only lt1` or `lt2`). |
 | zones | `pace zones remove` | none | (L) Delete a record. |

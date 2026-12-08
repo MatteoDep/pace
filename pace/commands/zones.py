@@ -29,6 +29,7 @@ from pace.envelope import PaceError, Result
 from pace.envelope import run as run_command
 from pace.factory import NO_CACHE_OPT
 from pace.ratelimit import limiter
+from pace.rules import HR_MAX, HR_MIN
 from pace.spec import TTL_STATIC
 from pace.workout import parse_pace
 from pace.writes import WriteSpec, run_write
@@ -957,16 +958,25 @@ def analyze(activity_id: int = typer.Argument(..., metavar="ACTIVITY_ID"),
 # --- local commands ---
 
 @app.command("test-workout")
-def test_workout(kind: str = typer.Argument(..., metavar="KIND", help=f"One of {', '.join(TESTS)}.")) -> None:
-    """A workout DSL for a field test, targets from the current LT1 record or the newest estimate."""
+def test_workout(kind: str = typer.Argument(..., metavar="KIND", help=f"One of {', '.join(TESTS)}."),
+                 lt1_hr: int | None = typer.Option(None, "--lt1-hr", metavar="BPM",
+                                                   help="drift only: HR targets at this LT1 HR (a ramp's LT1 HR, or "
+                                                        "a drift's retest_hr) instead of the current record.")) -> None:
+    """A workout DSL for a field test, targets from the current LT1 record or the newest estimate, or --lt1-hr."""
     async def work() -> Result:
+        if lt1_hr is not None:
+            if kind != "drift":
+                raise PaceError("bad_args", f"--lt1-hr applies to the drift test only, not {kind!r}")
+            if not HR_MIN <= lt1_hr <= HR_MAX:
+                raise PaceError("bad_args", f"--lt1-hr must be between {HR_MIN} and {HR_MAX}, got {lt1_hr}")
+            return Result({"workout": thresholds.test_workout(kind, lt1_record=None, estimate_lt1_hr=lt1_hr, h2=None)})
         data = zones.load()
         cur = zones.current(data)
         est = next((e["lt1_hr"] for e in reversed(data["estimates"]) if e.get("lt1_hr") is not None), None)
         return Result({"workout": thresholds.test_workout(kind, lt1_record=cur["lt1"], estimate_lt1_hr=est,
                                                          h2=zones.h2_of(cur["lt1"], cur["lt2"]))})
 
-    run_command("zones test-workout", {"kind": kind}, work)
+    run_command("zones test-workout", {"kind": kind, "lt1_hr": lt1_hr}, work)
 
 
 def _pace_s(text: str | None, flag: str) -> int | None:
