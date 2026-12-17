@@ -265,8 +265,13 @@ def test_session_info():
 @pytest.mark.parametrize("left,remembered,login_answer,expect", [
     (timedelta(days=10), True, None, "old"),
     (timedelta(days=1), True, "ok", "new"),
+    # a renewal: in use or a transport or HTTP error keeps the old token; a refusal asks for a login at once
     (timedelta(days=1), True, "in_use", "old"),
-    (timedelta(days=1), True, "trust", "old"),
+    (timedelta(days=1), True, "http_500", "old"),
+    (timedelta(days=1), True, "down", "old"),
+    (timedelta(days=1), True, "trust", SourceError("auth_required", "")),
+    (timedelta(days=1), True, "refused", SourceError("auth_required", "")),
+    (timedelta(days=1), True, "odd", SourceError("auth_required", "")),
     (timedelta(days=1), False, None, "old"),
     (timedelta(minutes=30), True, "ok", "new"),
     (timedelta(minutes=30), True, "in_use", SourceError("in_use", "")),
@@ -277,7 +282,9 @@ def test_session_info():
 def test_token_reuse_renewal_and_expiry(left, remembered, login_answer, expect):
     old = jwt(NOW + left)
     store = logged_in(token=old, expires=NOW + left, remembered=remembered)
-    answers = {"ok": ok_login, "in_use": in_use, "trust": trust, "refused": lambda: refused("Invalid credentials")}
+    answers = {"ok": ok_login, "in_use": in_use, "trust": trust, "refused": lambda: refused("Invalid credentials"),
+               "odd": lambda: Resp(200, {"Message": "Maintenance"}),  # no `Success: false`: not a refusal
+               "http_500": lambda: Resp(500, {}), "down": lambda: requests.ConnectionError("no route")}
     http = FakeHTTP({LIST_URL: [page([])]})
     if login_answer:
         http.queue(LOGIN_URL, answers[login_answer]())
@@ -329,12 +336,17 @@ def test_a_refused_remembered_login_is_forgotten():
     with pytest.raises(SourceError) as err:
         make(http).list(store, *WINDOW, 100)  # the next run
     assert err.value.status == "auth_required" and len(http.sent_to(LOGIN_URL)) == 1
-    # device trust on a renewal: the old token still serves this run, the password is forgotten
+    # device trust on a renewal: auth_required at once, so the athlete hears it now, and the password is forgotten
     store = logged_in(token=OLD, expires=NOW + timedelta(days=1))
     http = FakeHTTP({LOGIN_URL: [trust()], LIST_URL: [page([])]})
-    make(http).list(store, *WINDOW, 100)
-    assert http.sent_to(LIST_URL)[0].headers["Authorization"] == f"Bearer {OLD}"
+    with pytest.raises(SourceError) as err:
+        make(http).list(store, *WINDOW, 100)
+    assert err.value.status == "auth_required" and err.value.hint == login_hint("mywhoosh")
+    assert "forgot" in err.value.message and http.sent_to(LIST_URL) == []
     assert store.read("credentials.json") is None
+    make(http).list(store, *WINDOW, 100)  # the next run: the old token serves until it expires, no new login
+    assert http.sent_to(LIST_URL)[0].headers["Authorization"] == f"Bearer {OLD}"
+    assert len(http.sent_to(LOGIN_URL)) == 1
     # device trust on the login after a 401
     store = logged_in(token=OLD, expires=NOW + timedelta(days=10))
     http = FakeHTTP({LIST_URL: [Resp(401, {})], LOGIN_URL: [trust()]})

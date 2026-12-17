@@ -351,8 +351,10 @@ class MyWhooshSource:
                 return sess
             try:
                 return self._relogin(store, creds, deadline)
-            except SourceError:  # the old token still works: the next run renews it
-                self._renew_later = True
+            except SourceError as exc:
+                if exc.status not in ("in_use", "error"):  # refused: the athlete must log in, so say it now
+                    raise
+                self._renew_later = True  # in use or no answer: the old token still works, the next run renews it
                 return sess
         if creds is None:
             raise SourceError("auth_required", "The MyWhoosh login has expired.", login_hint(self.name))
