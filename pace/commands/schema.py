@@ -22,6 +22,12 @@ from pace.ratelimit import CONCURRENCY, limiter
 from pace.recipe import EXPORT_MAX_CALLS, EXPORT_MAX_SECONDS, RECIPE_VERSION, REFUSED_FLAGS
 from pace.sports import PUSHABLE, SESSION_SPORTS, UNTRACKED
 from pace.spec import GROUPS, REGISTRY, EndpointSpec
+from pace.sync.registry import BUILTIN, ENTRY_POINT
+from pace.sync.run import MAX_CALLS as SYNC_MAX_CALLS
+from pace.sync.run import MAX_SECONDS as SYNC_MAX_SECONDS
+from pace.sync.source import STATUSES as SYNC_STATUSES
+from pace.sync.state import LOOKBACK_DAYS, SINCE_DAYS
+from pace.sync.state import MAX_ATTEMPTS as SYNC_MAX_ATTEMPTS
 from pace.workout import DSL_REFERENCE
 
 UNITS = {
@@ -57,7 +63,7 @@ RANGE_FLAGS = ["--from", "--to", "--days"]
 
 #: The write safety contract, shared by every mutating command.
 WRITES: dict[str, Any] = {
-    "dry_run": "--dry-run on every write: no network, data.payload = exact Garmin body; exceptions: zones push --dry-run makes one live read of the watch zones, payload {before, after, body}; requests apply --dry-run makes its validation reads (activity, gear list, activity gear, the day's weigh-ins), returns each request with status planned and the dry-run payloads in did, and writes neither Garmin nor its log",
+    "dry_run": "--dry-run on every write: no network, data.payload = exact Garmin body; exceptions: zones push --dry-run makes one live read of the watch zones, payload {before, after, body}; requests apply --dry-run makes its validation reads (activity, gear list, activity gear, the day's weigh-ins), returns each request with status planned and the dry-run payloads in did, and writes neither Garmin nor its log; sync run --dry-run makes its reads (source sessions and lists, the Garmin lookup), lists the rides it would upload as planned, and downloads, uploads, renames and writes nothing",
     "result": {"action": "create | delete | update | link | unlink",
                "resource": "workout | weight | hydration | bp | activity_gear | activity_effort | hr_zones",
                "id": "Garmin-assigned id when the response carries one, else null",
@@ -75,11 +81,13 @@ WRITES: dict[str, Any] = {
                    "state, so repeating them is harmless. "
                    "plan push skips unchanged pushed sessions (unless --force) and records every landed id. "
                    "requests apply skips a request its applied log ($PACE_HOME/requests-applied.jsonl) holds as applied, "
-                   "and adds no weigh-in when the day already has a manual one within 100 g.",
+                   "and adds no weigh-in when the day already has a manual one within 100 g. "
+                   "sync run skips the rides its ledger ($PACE_HOME/sync/ledger.json) holds as sent and those it matched to an activity Garmin already has.",
     "confirm": "agents must show the planned Garmin write and get an explicit yes before calling; "
                "local_write commands (diary, plan edits, zones, init) are outside this rule; the coaching skill decides when to ask about them. "
                "Exception: requests apply runs the requests the athlete pressed on the private dashboard page, which showed "
-               "the planned write before the press, so the press is the yes.",
+               "the planned write before the press, so the press is the yes. "
+               "Exception: sync run uploads the rides of the sources the athlete enabled, so enabling a source was the yes.",
 }
 
 GLOBAL_FLAGS = {
@@ -166,6 +174,46 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "--dry-run makes the validation reads and writes nothing, not even the log.",
      "keyed": "none", "args": ["FILE"], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0,
      "write": True},
+    {"name": "sync sources", "help": "Every known sync source: {name, title, builtin, enabled, since, logged_in, remembered, "
+     "expires_at, last_run ({at, status, uploaded} or null), gave_up}. gave_up lists the rides given up after "
+     "3 failed attempts, each {source_id, start, title, code, message, at}, at (ISO UTC) being its last failure, "
+     "so when it was given up. Makes no network call.",
+     "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
+    {"name": "sync enable", "help": "Turn a source on for sync run, from --since (default: the existing since, else "
+     "14 days ago; YYYY-MM-DD | today | yesterday | -Nd). Works before the login: data = {source, enabled, since, "
+     "logged_in, hint}, hint being the command the athlete runs in their own terminal (pace sync login SOURCE "
+     "--remember; the agent never runs it) when not logged in. Enabling a source is the athlete's yes for its uploads.",
+     "keyed": "none", "args": ["SOURCE"], "flags": ["--since"], "default_fields": [], "series": [], "ttl_s": 0,
+     "local_write": True},
+    {"name": "sync disable", "help": "Stop sync run for a source; its login and ledger stay. data = {source, enabled}.",
+     "keyed": "none", "args": ["SOURCE"], "flags": [], "default_fields": [], "series": [], "ttl_s": 0,
+     "local_write": True},
+    {"name": "sync logout", "help": "Delete a source's session and stored password; its device id stays, so the next "
+     "login needs no new device approval. data = {source, removed}.",
+     "keyed": "none", "args": ["SOURCE"], "flags": [], "default_fields": [], "series": [], "ttl_s": 0,
+     "local_write": True},
+    {"name": "sync run", "help": "Upload the rides of the enabled sources (or only --source) that Garmin does not have, "
+     "newest first, renamed to the source's title; enabling a source is the yes for its uploads. Window: --from to "
+     "--to (inverted dates are swapped), default the later of the source's since and 30 days ago, to now; an explicit "
+     "--from may go before since. data = {stopped, sources}. stopped: null when every ride was tried, \"budget\" when "
+     "the budget ran out, or the Garmin error code that stopped the run; it can also be set when every ride was "
+     "tried but a rename or the same-run lookup of a pending upload was cut short (budget or throttle). Each source "
+     "entry: {source, title, status (ok | in_use | auth_required | not_logged_in | error), window {from, to}, "
+     "uploaded [{source_id, start, title, garmin_id, rename}] (rename: done | pending | refused | null), "
+     "matched [{source_id, start, title, garmin_id, garmin_name, garmin_type}] (already on Garmin, never renamed), "
+     "renamed [{source_id, start, title, garmin_id, rename}] (renames left pending earlier, sent in this run), "
+     "failed [{source_id, start, title, code, message, attempts, gave_up, new, at}] (every ride the ledger holds "
+     "as failed inside the window; new: counted by this run; at: ISO UTC of its last failure, so when a given-up "
+     "ride was given up), remaining [{source_id, start, title}] (not synced and not counted, newest first; the next "
+     "run tries them), planned [{source_id, start, title}] (--dry-run: what would be uploaded), skipped (rides the source "
+     "listed but could not be read; when none could be read, status is error), message (for error), hint}. A "
+     "failed download leaves its ride in remaining, and a second in a row stops that source. A source's problem "
+     "stays in its entry and the envelope stays ok. The budget is "
+     "30 Garmin calls and 240 s, shared by all sources (a big backfill passes more, e.g. --max-seconds 900). "
+     "--dry-run makes the reads and reports planned and matched; no download, upload, rename or ledger write.",
+     "keyed": "none", "args": [],
+     "flags": ["--source", "--from", "--to", "--max-calls", "--max-seconds", "--dry-run"], "default_fields": [],
+     "series": [], "ttl_s": 0, "write": True},
     {"name": "log weight add", "help": "Record a weigh-in (plus optional body composition).", "keyed": "none",
      "args": ["KG"], "flags": ["--date", "--fat", "--water", "--muscle", "--bone", "--bmi", "--dry-run"],
      "default_fields": [], "series": [], "ttl_s": 0, "write": True},
@@ -284,6 +332,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
                    "export": "Dashboard export: run the recipe of read commands and write the bundle file.",
                    "init": "Athlete folders: create or refresh one; adopt the default data.",
                    "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed.",
+                   "sync": "Sync rides from other apps (MyWhoosh built in) into Garmin Connect: sources, enable, run.",
                    "zones": "Lactate thresholds and zones: estimate from history, analyze field tests, record, accept (local file); push to the watch."},
         "commands": commands,
         "export": {"recipe_path": "$PACE_HOME/dashboard/recipe.json", "bundle_path": "$PACE_HOME/dashboard/bundle.json",
@@ -304,6 +353,9 @@ def build_schema(group: str | None) -> dict[str, Any]:
                    "managed_skills": ["pace", "dash"]},
         "workout_dsl": DSL_REFERENCE,
         "writes": WRITES,
+        "sync": {"dir": "$PACE_HOME/sync", "statuses": list(SYNC_STATUSES), "max_attempts": SYNC_MAX_ATTEMPTS,
+                 "since_days_default": SINCE_DAYS, "lookback_days": LOOKBACK_DAYS, "max_calls": SYNC_MAX_CALLS,
+                 "max_seconds": SYNC_MAX_SECONDS, "entry_point": ENTRY_POINT, "builtin": sorted(BUILTIN)},
         "diary": {"path": "$PACE_HOME/diary.json", "kinds": KINDS, "profile_keys": PROFILE_KEYS,
                   "ref_pattern": REF_PATTERN, "checkin_weight_days_default": WEIGHT_DAYS_DEFAULT,
                   "checkin_weight_days_range": list(WEIGHT_DAYS_RANGE), "checkin_gear_default": GEAR_DEFAULT,
@@ -334,7 +386,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
 
 def schema(group: str | None = typer.Argument(None, help="Restrict to one group.")) -> None:
     """Machine-readable manifest of every command, flag, unit and error code."""
-    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "zones"}
+    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "sync", "zones"}
     if group is not None and group not in known:
         fail("schema", PaceError("bad_args", f"Unknown group {group!r}. Groups: {', '.join(sorted(known))}."))
 

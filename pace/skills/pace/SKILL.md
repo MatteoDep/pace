@@ -21,10 +21,11 @@ Use resting HR, sleep, RPE/feel and load; use HRV and the sleep score only when 
 
 ## Session start
 
-Before anything else, run these two together (parallel shell calls):
+Before anything else, run these three together (parallel shell calls):
 
     pace auth status
     pace diary show
+    pace sync run --max-seconds 60
 
 When `folder` is null and the diary is empty, ask first whether the user meant to work in an athlete folder, in place of the login message below, and stop: if so, they `cd` into it (or create one with `pace init DIR`) and start the session there.
 Only when they answer that they meant no folder does the session go on with the steps below (login message when needed, then Intake).
@@ -41,6 +42,13 @@ D is the date of the profile's `checkin.last`, but at most 21 days back; when `c
 If `pace auth status` says no tokens or any call returns `auth_required`: send one message asking the user to run `cd <folder> && pace auth login` in their own terminal (interactive MFA; `folder` from `pace auth status`, quoted for the shell; plain `pace auth login` when it is null), and stop; never run it yourself, never wait for it.
 If a call fails because an adopt into the folder did not finish, send the user its message (it names the `pace init <folder> --adopt` they run themselves) and stop.
 When `skills_current` is false, say once that the folder's coach files differ from the installed pace (after an upgrade or a local edit) and offer to run `pace init` (Writes), which overwrites local edits to them; the new skills load from the next session.
+The sync result (detail per status in reference.md, Sync) needs no yes (Writes); report it in a few lines, never as a table:
+- A line per `uploaded` ride, like "Synced from MyWhoosh: Zone 2 Endurance #1, 15/12" (source title, ride title, date).
+- A source in `auth_required` or `not_logged_in`: one line asking the user to run its `hint` in their own terminal; the session goes on.
+- A source in `error`: one line with its `message`; `in_use` and an `internal` "busy" error: nothing.
+- Rides in `remaining`: one line saying the next sync sends them, naming `stopped` only when it is a Garmin error code.
+- A non-zero `skipped` on a source in `ok`: one line saying that many of its rides could not be read.
+- Each `failed` ride with `gave_up` whose `at` is on or after D (a `/dash` run may have given it up), once per session: one line with its `message` and an offer to retry with `pace sync run --source SOURCE --from DATE --to DATE`; older give-ups only when the user asks (reference.md, Sync).
 Empty data is normal for a new user (no profile, no plan, no zones): once the folder question and the login are settled, go to Intake; do not treat it as an error.
 
 Run review (every session start).
@@ -153,6 +161,9 @@ Garmin writes (`"write": true` in `pace schema`) need an explicit yes after the 
 `pace workout push`, `pace workout schedule`, `pace workout delete`, `pace plan push`, `pace plan unpush`, `pace log weight add`, `pace log weight delete`, `pace log hydration`, `pace log bp add`, `pace log bp delete`, `pace gear link`, `pace gear unlink`, `pace activity effort`, `pace zones push` and `pace requests apply`.
 Three exceptions: the user's own RPE/feel statement is the yes for that one `pace activity effort ID --rpe N --feel LABEL` (feel: very-weak, weak, normal, strong, very-strong), a weight number the user gives is the yes for that one `pace log weight add`, and the user naming the shoe they wore is the yes for that one `pace gear link` (with the matching `pace gear unlink` of the shoe they said was wrong); echo what was written.
 A press on the dashboard is the yes for the request it stored: `pace requests apply` runs them without asking again (dashboard.md, Requests).
+`pace sync run` runs without asking: enabling a source was the user's yes for its uploads (an accepted retry offer is the yes for that range).
+`pace sync enable`, `pace sync disable` and `pace sync logout` only on the user's request; say what was done (enable when not logged in: ask the user to run the `hint`).
+`pace sync login` is the user's own step (`cd <folder> && pace sync login SOURCE --remember`), never run it; `pace sync sources` shows the sources.
 Plan changes are proposed and applied on the user's yes: `pace plan new`, `pace plan meta`, `pace plan add`, `pace plan set`, `pace plan remove`, `pace plan block add`, `pace plan block set`, `pace plan block remove`.
 `pace zones accept` also needs the user's yes.
 Diary writes need no per-call yes; say what you recorded: `pace diary add`, `pace diary set`, `pace diary unset`, `pace diary set-due`, `pace diary resolve`, `pace diary remove`.

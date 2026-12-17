@@ -17,7 +17,7 @@ FILES = (SKILL, REF, COACHING, DASHBOARD)
 DASH = ROOT / "pace" / "skills" / "dash" / "SKILL.md"
 DASH_TOOLS = ["Bash(pace diary show *)", "Bash(pace diary set checkin.weight_days *)",
               "Bash(pace diary set checkin.gear *)", "Bash(pace diary set units *)",
-              "Bash(pace requests apply *)", "Bash(pace export *)", "Bash(jq -c *)",
+              "Bash(pace requests apply *)", "Bash(pace sync run *)", "Bash(pace export *)", "Bash(jq -c *)",
               "Read", "Artifact", "ArtifactData"]
 
 DESCRIPTION = (
@@ -28,7 +28,7 @@ DESCRIPTION = (
 )
 
 # Spans that are not schema commands: `pace schema` describes itself, login is human-only.
-ALLOWED = {"schema": set(), "auth login": set()}
+ALLOWED = {"schema": set(), "auth login": set(), "sync login": {"--remember"}}
 FLAG_RE = re.compile(r"--[a-z][a-z0-9-]*")
 SPAN_RE = re.compile(r"`(pace [^`\n]*)`")
 
@@ -150,7 +150,7 @@ def test_writes_section_complete() -> None:
 def test_session_start_spans() -> None:
     skill = SKILL.read_text()
     start = _section(skill, "## Session start")
-    for cmd in ("pace auth status", "pace diary show", "pace plan status"):
+    for cmd in ("pace auth status", "pace diary show", "pace plan status", "pace sync run --max-seconds 60"):
         assert f"`{cmd}" in start or f"    {cmd}" in start, cmd
     assert "pace diary set checkin.last now" in _section(skill, "## Full check-in")
 
@@ -421,3 +421,35 @@ def test_session_start_asks_about_the_folder_before_login_and_intake():
     intake = lines.index(_line_with(lines, "Empty data is normal", "Intake"))
     assert folder < login < intake, (folder, login, intake)
     assert "in place of the login message" in lines[folder]
+
+
+def test_sync_in_the_coach_skill() -> None:
+    lines = SKILL.read_text().splitlines()
+    assert _line_with(lines, "pace sync run --max-seconds 60")
+    assert _line_with(lines, "`not_logged_in`", "hint", "session goes on")
+    assert _line_with(lines, "`remaining`", "next sync")
+    # a give-up from a /dash run is raised too: by its `at` against D, not by `new` (only this run's give-ups)
+    gave_up = _line_with(lines, "`gave_up`", "`at`", "on or after D", "once per session", "pace sync run --source")
+    assert "`new`" not in gave_up
+    assert _line_with(lines, "`skipped`", "one line")
+    writes = " ".join(_section(SKILL.read_text(), "## Writes").split())
+    assert "`pace sync run`" in writes and "enabling" in writes and "never run it" in writes
+    sync = " ".join(_section(REF.read_text(), "## Sync").split())
+    for word in ("`skipped`", "`at`", "`gave_up`", "D", "could not be read"):
+        assert word in sync, word
+
+
+def test_every_sync_login_instruction_names_the_folder_or_hint() -> None:
+    for f in sorted((ROOT / "pace" / "skills").rglob("*.md")):
+        for ln in f.read_text().splitlines():
+            if "sync login" in ln and "run" in ln:
+                assert "<folder>" in ln or "hint" in ln, (f.name, ln)
+
+
+def test_dash_syncs_first() -> None:
+    lines = _body_lines(DASH.read_text())
+    sync = _line_with(lines, "pace sync run")
+    assert "5-minute timeout" in sync and lines.index(sync) < lines.index(_line_with(lines, "pace export"))
+    flat = " ".join(" ".join(lines).split())
+    for phrase in ("left for the next run", "could not be synced, ask the coach", "login needed"):
+        assert phrase in flat, phrase

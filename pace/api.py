@@ -85,7 +85,7 @@ def _rejection(status: int | None, err: GarthHTTPError) -> ApiError | None:
     return ApiError("rejected", f"Garmin rejected the request ({status}): {reason[:_BODY_MAX]}", status)
 
 
-def _ends_budget(err: ApiError) -> bool:
+def ends_budget(err: ApiError) -> bool:
     """Garmin throttles (rate_limited) or does not answer at all (network without an HTTP status):
     every later call would fail the same way. A 5xx is one endpoint failing, so only its call fails."""
     return err.code == "rate_limited" or (err.code == "network" and err.http is None)
@@ -97,7 +97,7 @@ async def safe_call(
     """Rate-limited async wrapper. Returns (success, result, error)."""
     ok, result, err = await _call(method_name, *args, **kwargs)
     budget = active_budget()
-    if err is not None and budget is not None and _ends_budget(err):
+    if err is not None and budget is not None and ends_budget(err):
         budget.stop(err.code)
     return ok, result, err
 
