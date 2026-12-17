@@ -119,6 +119,7 @@ A pace-level failure is an error envelope: `auth_required` (the Garmin login) or
 Source `status`: `ok` (rides tried), `in_use` (the account is in use elsewhere: say nothing), `auth_required` and `not_logged_in` (ask for the `hint`), `error` (its `message`).
 Entry lists: `uploaded` (sent, with `title` and `garmin_id`), `matched` (already on Garmin), `failed` (`attempts`, `gave_up` after 3, `new` this run), `remaining` (not tried, newest first), `planned` (`--dry-run`).
 `stopped`: null, `"budget"` or a Garmin error code; it can be set although every ride was tried (a rename or a lookup was cut short), so name it only when `remaining` is not empty or it is a Garmin error code.
+Rides given up earlier stay in `failed` without `new`: raise them only when the user asks about rides that could not be synced (for example after `/dash` said "ask the coach"), from `pace sync sources` (`gave_up`), with the same retry offer.
 A big backfill needs a larger budget (`--max-seconds 900`, `--max-calls`) and the user's go-ahead; `--from` may go before `since`.
 
 ## Workout DSL

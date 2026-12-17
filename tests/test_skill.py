@@ -428,7 +428,7 @@ def test_sync_in_the_coach_skill() -> None:
     assert _line_with(lines, "pace sync run --max-seconds 60")
     assert _line_with(lines, "`not_logged_in`", "hint", "session goes on")
     assert _line_with(lines, "`remaining`", "next sync")
-    assert _line_with(lines, "`gave_up`", "pace sync run --source")
+    assert _line_with(lines, "`gave_up`", "`new`", "pace sync run --source")
     writes = " ".join(_section(SKILL.read_text(), "## Writes").split())
     assert "`pace sync run`" in writes and "enabling" in writes and "never run it" in writes
 
