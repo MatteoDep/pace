@@ -121,6 +121,8 @@ def test_sources_rows(monkeypatch):
     assert rows["fake"]["expires_at"] == expires.isoformat() and rows["fake"]["last_run"]["uploaded"] == 1
     assert rows["fake"]["gave_up"] == [{"source_id": "r1", "start": "s", "title": "T", "code": "rejected",
                                         "message": "m", "at": "t"}]
+    help_ = {c["name"]: c["help"] for c in build_schema("sync")["commands"]}["sync sources"]
+    assert "each {" + ", ".join(rows["fake"]["gave_up"][0]) + "}" in help_
     assert rows["bad"] | {} == {"name": "bad", "title": "BAD", "builtin": False, "enabled": False, "since": None,
                                 "logged_in": False, "remembered": False, "expires_at": None, "last_run": None,
                                 "gave_up": []}

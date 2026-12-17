@@ -3,6 +3,7 @@
 import asyncio
 import gzip
 import hashlib
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -12,6 +13,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from pace.api import ApiError
+from pace.commands.schema import build_schema
 from pace.envelope import PaceError
 from pace.sync import state
 from pace.sync.run import INVALIDATE, BadFile, RunArgs, parse_upload, prepare_file, run_sync
@@ -900,6 +902,28 @@ def test_tmp_is_emptied_before_a_run(fake):
     (tmp_dir() / "a-old.fit").write_bytes(FIT)
     go(src)
     assert [p.name for p in tmp_dir().iterdir()] == [".gitignore"]
+
+
+def test_schema_help_names_every_entry_shape(fake):
+    help_ = next(c["help"] for c in build_schema("sync")["commands"] if c["name"] == "sync run")
+    shapes = {name: set(keys.split(", ")) for name, keys in re.findall(r"(\w+) \[\{([a-z_, ]+)\}\]", help_)}
+    assert set(shapes) == {"uploaded", "matched", "renamed", "failed", "remaining", "planned"}
+    entry_keys = re.search(r"Each source entry: \{source, title, status", help_)
+    assert entry_keys, "the help names the entry's keys"
+    enable("a", "2026-12-01")
+    seed("a", {"old": rec("uploaded", "2026-10-01T16:00:00", garmin_id=1000000004, rename="pending")})
+    src = FakeSource("a", [ride("m", "2026-12-13T16:00:00"), ride("u", "2026-12-14T16:00:00"),
+                           ride("f", "2026-12-15T16:00:00")], files={"f": SourceFile(b"junk", "fit")})
+    fake.answers["get_activities_by_date"] = [row(1000000001, "2026-12-13 16:00:00")]
+    entry = go(src)["sources"][0]
+    seen = {k: entry[k][0] for k in ("uploaded", "matched", "renamed", "failed")}
+    src.rides.append(ride("n", "2026-12-16T07:00:00"))
+    seen["planned"] = go(src, dry_run=True)["sources"][0]["planned"][0]
+    fake.answers["get_activities_by_date"] = ApiError("rate_limited", "429", 429)
+    seen["remaining"] = go(src)["sources"][0]["remaining"][0]
+    assert {k: set(v) for k, v in seen.items()} == shapes
+    for key in entry:  # every entry key is named in the help
+        assert re.search(rf"\b{key}\b", help_), key
 
 
 def test_last_run_recorded(fake):

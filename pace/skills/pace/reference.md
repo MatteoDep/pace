@@ -116,10 +116,13 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 
 `pace sync run` returns `{stopped, sources}`; a source's problem stays in its entry and the envelope stays ok.
 A pace-level failure is an error envelope: `auth_required` (the Garmin login) or `internal` with "busy" (another run holds the lock: say nothing).
-Source `status`: `ok` (rides tried), `in_use` (the account is in use elsewhere: say nothing), `auth_required` and `not_logged_in` (ask for the `hint`), `error` (its `message`).
-Entry lists: `uploaded` (sent, with `title` and `garmin_id`), `matched` (already on Garmin), `failed` (`attempts`, `gave_up` after 3, `new` this run), `remaining` (not tried, newest first), `planned` (`--dry-run`).
+Source `status`: `ok` (rides tried), `in_use` (the account is in use elsewhere: say nothing), `auth_required` and `not_logged_in` (ask for the `hint`; a remembered login the source refused gives `auth_required` too), `error` (its `message`).
+Entry lists: `uploaded` (sent, with `title` and `garmin_id`), `matched` (already on Garmin), `failed` (`attempts`, `gave_up` after 3, `new` this run, `at` its last failure in ISO UTC), `remaining` (not synced and not counted, newest first), `planned` (`--dry-run`).
+`skipped` counts the rides the source listed but pace could not read: when it could read none, the source is `error` ("3 MyWhoosh rides could not be read."); a partial count stays `ok` and gets one line.
+A ride whose download failed goes to `remaining` for the next run; a second failed download in a row stops its source (`error`).
 `stopped`: null, `"budget"` or a Garmin error code; it can be set although every ride was tried (a rename or a lookup was cut short), so name it only when `remaining` is not empty or it is a Garmin error code.
-Rides given up earlier stay in `failed` without `new`: raise them only when the user asks about rides that could not be synced (for example after `/dash` said "ask the coach"), from `pace sync sources` (`gave_up`), with the same retry offer.
+Give-ups: `/dash` runs give rides up too, so the session start raises each `gave_up` ride whose `at` is on or after D, whether `new` or not.
+Older ones are raised only when the user asks about rides that could not be synced (for example after `/dash` said "ask the coach"), from `pace sync sources` (`gave_up`, each with `at`), with the same retry offer.
 A big backfill needs a larger budget (`--max-seconds 900`, `--max-calls`) and the user's go-ahead; `--from` may go before `since`.
 
 ## Workout DSL

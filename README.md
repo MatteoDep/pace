@@ -153,10 +153,10 @@ pace sync enable mywhoosh
 
 The login is your own step: an agent never runs it.
 MyWhoosh may send an email to approve the new device.
-With `--remember`, pace stores your MyWhoosh password in `.pace/sync/mywhoosh/`, readable only by you.
+With `--remember`, pace stores your MyWhoosh password in plain text in `.pace/sync/mywhoosh/`, readable only by you.
 Without it, you log in again when the 15-day token expires.
 
-The coach and `/dash` sync the enabled sources for you.
+The coach and `/dash` sync the enabled sources for you, and tell you about rides they could not sync.
 `pace sync run --dry-run` shows what would be uploaded, and `pace sync disable mywhoosh` stops it.
 `pace sync sources` lists the sources and their state.
 Other apps can be added as plugins: see `docs/PLUGINS.md`.

@@ -91,7 +91,9 @@ A source implements `pace.sync.source.Source`:
 - `session(store) -> SessionInfo(logged_in, remembered, expires_at)`: no network call.
 - `list(store, start, end, timeout_s) -> Listing(activities, skipped)`: the rides in the window, as `SourceActivity(source_id, start, duration_s, title, sport, ref)`.
   `start` is an aware UTC datetime, and `skipped` counts rows you could not read.
+  When rows were skipped and none could be read, the run reports the source as `error`.
 - `download(store, activity, timeout_s) -> SourceFile(data, ext)`: the file as the app made it; `ext` is `fit`, `gpx` or `tcx`, and the file may be at most `MAX_FILE_BYTES` (50 MiB).
+  A download raising `SourceError("error", ...)` (or an unexpected exception) leaves that ride for the next run; a second one in a row stops the source for this run.
 - `logout(store) -> list[str]`: delete the session and stored password, and return the names of the files removed.
 
 `timeout_s` is the deadline for the whole call, not for one request.

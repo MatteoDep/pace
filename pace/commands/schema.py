@@ -176,7 +176,8 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "write": True},
     {"name": "sync sources", "help": "Every known sync source: {name, title, builtin, enabled, since, logged_in, remembered, "
      "expires_at, last_run ({at, status, uploaded} or null), gave_up}. gave_up lists the rides given up after "
-     "3 failed attempts, each {source_id, start, title, code, message}. Makes no network call.",
+     "3 failed attempts, each {source_id, start, title, code, message, at}, at (ISO UTC) being its last failure, "
+     "so when it was given up. Makes no network call.",
      "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "sync enable", "help": "Turn a source on for sync run, from --since (default: the existing since, else "
      "14 days ago; YYYY-MM-DD | today | yesterday | -Nd). Works before the login: data = {source, enabled, since, "
@@ -198,10 +199,16 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "the budget ran out, or the Garmin error code that stopped the run; it can also be set when every ride was "
      "tried but a rename or the same-run lookup of a pending upload was cut short (budget or throttle). Each source "
      "entry: {source, title, status (ok | in_use | auth_required | not_logged_in | error), window {from, to}, "
-     "uploaded [{source_id, start, title, garmin_id, rename}], matched [{source_id, start, garmin_id}], failed "
-     "[{source_id, start, code, message, attempts, gave_up, new}], remaining [{source_id, start, title}] (not tried, "
-     "newest first; the next run tries them), planned (--dry-run: what would be uploaded), renamed, skipped, "
-     "message (for error), hint}. A source's problem stays in its entry and the envelope stays ok. The budget is "
+     "uploaded [{source_id, start, title, garmin_id, rename}] (rename: done | pending | refused | null), "
+     "matched [{source_id, start, title, garmin_id, garmin_name, garmin_type}] (already on Garmin, never renamed), "
+     "renamed [{source_id, start, title, garmin_id, rename}] (renames left pending earlier, sent in this run), "
+     "failed [{source_id, start, title, code, message, attempts, gave_up, new, at}] (every ride the ledger holds "
+     "as failed inside the window; new: counted by this run; at: ISO UTC of its last failure, so when a given-up "
+     "ride was given up), remaining [{source_id, start, title}] (not synced and not counted, newest first; the next "
+     "run tries them), planned [{source_id, start, title}] (--dry-run: what would be uploaded), skipped (rides the source "
+     "listed but could not be read; when none could be read, status is error), message (for error), hint}. A "
+     "failed download leaves its ride in remaining, and a second in a row stops that source. A source's problem "
+     "stays in its entry and the envelope stays ok. The budget is "
      "30 Garmin calls and 240 s, shared by all sources (a big backfill passes more, e.g. --max-seconds 900). "
      "--dry-run makes the reads and reports planned and matched; no download, upload, rename or ledger write.",
      "keyed": "none", "args": [],

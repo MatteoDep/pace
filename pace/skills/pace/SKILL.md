@@ -47,7 +47,8 @@ The sync result (detail per status in reference.md, Sync) needs no yes (Writes);
 - A source in `auth_required` or `not_logged_in`: one line asking the user to run its `hint` in their own terminal; the session goes on.
 - A source in `error`: one line with its `message`; `in_use` and an `internal` "busy" error: nothing.
 - Rides in `remaining`: one line saying the next sync sends them, naming `stopped` only when it is a Garmin error code.
-- Each `failed` ride with `gave_up` and `new` (older give-ups stay quiet): one line with its `message` and an offer to retry with `pace sync run --source SOURCE --from DATE --to DATE`.
+- A non-zero `skipped` on a source in `ok`: one line saying that many of its rides could not be read.
+- Each `failed` ride with `gave_up` whose `at` is on or after D (a `/dash` run may have given it up), once per session: one line with its `message` and an offer to retry with `pace sync run --source SOURCE --from DATE --to DATE`; older give-ups only when the user asks (reference.md, Sync).
 Empty data is normal for a new user (no profile, no plan, no zones): once the folder question and the login are settled, go to Intake; do not treat it as an error.
 
 Run review (every session start).

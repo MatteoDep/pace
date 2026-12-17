@@ -428,9 +428,15 @@ def test_sync_in_the_coach_skill() -> None:
     assert _line_with(lines, "pace sync run --max-seconds 60")
     assert _line_with(lines, "`not_logged_in`", "hint", "session goes on")
     assert _line_with(lines, "`remaining`", "next sync")
-    assert _line_with(lines, "`gave_up`", "`new`", "pace sync run --source")
+    # a give-up from a /dash run is raised too: by its `at` against D, not by `new` (only this run's give-ups)
+    gave_up = _line_with(lines, "`gave_up`", "`at`", "on or after D", "once per session", "pace sync run --source")
+    assert "`new`" not in gave_up
+    assert _line_with(lines, "`skipped`", "one line")
     writes = " ".join(_section(SKILL.read_text(), "## Writes").split())
     assert "`pace sync run`" in writes and "enabling" in writes and "never run it" in writes
+    sync = " ".join(_section(REF.read_text(), "## Sync").split())
+    for word in ("`skipped`", "`at`", "`gave_up`", "D", "could not be read"):
+        assert word in sync, word
 
 
 def test_every_sync_login_instruction_names_the_folder_or_hint() -> None:
