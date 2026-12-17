@@ -1080,3 +1080,12 @@ Run: `pace sync run`, then `pace activity show <garmin_id>` for the uploaded rid
 Expected: the ride `uploaded`, with a `garmin_id` and `rename: "done"` when Garmin listed it within the resolve waits (otherwise the second run finds and renames it); its Garmin name is the MyWhoosh title; the second run uploads nothing and the ledger holds the ride.
 If the upload answer had another shape, fix `parse_upload` with a synthetic test copy and commit.
 Write what was seen (answer shape, timing) in the plan's execution notes, with synthetic ids only.
+
+## Execution notes
+
+- Tasks 1 to 7 ran subagent-driven with a task review each; a final whole-branch review led to one fix wave (give-ups raised by date, unreadable listings as `error`, a refused renewal asking for a login at once, one undownloadable ride skipped instead of blocking its source) and its re-review.
+- Live check on 2026-12-17 with the athlete's accounts (branch build, athlete folder):
+  - The dry run matched the five manual imports (2026-12-09 to 2026-12-14) to their Garmin virtual rides by time, planned the 2026-12-15 and 2026-12-17 rides, skipped nothing, and took 2.4 s.
+  - The real run uploaded both rides, found their Garmin ids and renamed them to the MyWhoosh titles in the same run (14.6 s); Garmin lists them as virtual rides at the right local start times.
+  - A second run uploaded nothing; the temp folder was empty afterwards.
+  - The raw upload answer was not logged, so whether Garmin answered with an id or as pending (then resolved by the same-run lookup) is not recorded; both paths end the same.
