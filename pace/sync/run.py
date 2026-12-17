@@ -32,6 +32,7 @@ PENDING_GRACE = timedelta(days=1)  # a pending upload Garmin still does not list
 
 _DAY = timedelta(days=1)
 _LOST = {"code": "not_found", "message": "Garmin did not list the upload a day after it was sent"}
+_NOT_LISTED = "Not listed: the run's time ran out."
 
 
 @dataclass(frozen=True)
@@ -99,9 +100,8 @@ def _empty(path: Path) -> None:
 
 
 def _selected(name: str | None, sources: dict[str, Source], settings: dict[str, dict]) -> list[str]:
-    """The sources this run syncs, in name order: `name`, or every enabled source that is installed."""
-    enabled = sorted(n for n, conf in settings.items()
-                     if n in sources and isinstance(conf, dict) and conf.get("enabled") is True)
+    """The sources this run syncs, in name order: `name`, or every enabled source (installed or not)."""
+    enabled = sorted(n for n, conf in settings.items() if isinstance(conf, dict) and conf.get("enabled") is True)
     if name is None:
         return enabled
     if name not in sources:
@@ -117,7 +117,7 @@ class _Source:
     """One source's part of the run: its output entry, its window and the rides it listed."""
 
     name: str
-    source: Source
+    source: Source | None  # None: enabled but not installed
     first: date
     last: date
     entry: dict[str, Any]
@@ -169,7 +169,7 @@ class _Run:
 
     # step 1: sessions and lists
 
-    def add(self, name: str, source: Source, conf: dict) -> _Source:
+    def add(self, name: str, source: Source | None, conf: dict) -> _Source:
         a = self.args
         lookback = self.today - timedelta(days=LOOKBACK_DAYS)
         since = _since(conf)
@@ -180,11 +180,14 @@ class _Run:
                  "uploaded": [], "matched": [], "renamed": [], "planned": [], "failed": [], "remaining": [],
                  "skipped": 0, "hint": None, "message": None}
         s = _Source(name, source, first, last, entry)
+        if source is None:
+            entry.update(status="error", message=f"{name} is enabled but not installed.")
         self.runs.append(s)
         return s
 
-    def source_failed(self, s: _Source, exc: Exception) -> None:
-        """A source call raised: the source's status, or the budget running out when too little time is left."""
+    def source_failed(self, s: _Source, exc: Exception) -> bool:
+        """A source call raised: the source's status, or the budget running out when too little time is left
+        (True, and only the exception's class name is logged)."""
         if isinstance(exc, SourceError):
             status = exc.status if exc.status in STATUSES and exc.status != "ok" else "error"
             message, hint = exc.message, exc.hint
@@ -192,26 +195,32 @@ class _Run:
             status, message, hint = "error", f"{s.entry['title']} failed: {type(exc).__name__}", None
         if status == "error" and self.left() < SOURCE_MARGIN_S:
             self.stopped = self.stopped or "budget"
-            return
+            log(f"sync: {s.name}: {type(exc).__name__} with under {SOURCE_MARGIN_S:.0f} s left; counted as the budget")
+            return True
         if status == "auth_required" and not hint:
             hint = login_hint(s.name)
         s.entry.update(status=status, message=message, hint=hint)
+        return False
 
     async def list_rides(self, s: _Source) -> None:
+        if s.source is None:
+            return
         try:
             if not s.source.session(s.store).logged_in:
                 s.entry.update(status="not_logged_in", hint=login_hint(s.name))
                 return
-            if self.stopped or s.first > s.last:
+            if s.first > s.last:
                 return
             timeout_s = self.left() - SOURCE_MARGIN_S
-            if timeout_s <= 0:
-                self.stopped = "budget"
+            if self.stopped or timeout_s <= 0:  # listing stops only when the time runs out
+                self.stopped = self.stopped or "budget"
+                s.entry["message"] = _NOT_LISTED
                 return
             listing = await asyncio.to_thread(s.source.list, s.store, self.midnight(s.first),
                                               self.midnight(s.last + _DAY), timeout_s)
         except Exception as exc:  # noqa: BLE001 -- one broken source must not stop the others
-            self.source_failed(s, exc)
+            if self.source_failed(s, exc):
+                s.entry["message"] = _NOT_LISTED
             return
         if not isinstance(listing, Listing) or not isinstance(listing.activities, (list, tuple)):
             s.entry.update(status="error", message=f"{s.entry['title']} failed: no activity list")
@@ -338,7 +347,7 @@ class _Run:
 
     async def go(self, sources: dict[str, Source], settings: dict[str, dict], names: list[str]) -> None:
         for name in names:
-            await self.list_rides(self.add(name, sources[name], settings[name]))
+            await self.list_rides(self.add(name, sources.get(name), settings[name]))
         new, pending = self.sort()
         if (new or pending) and not self.stopped:
             rows = await self.lookup(new + pending)

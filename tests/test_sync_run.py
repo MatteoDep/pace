@@ -13,7 +13,7 @@ from pace.envelope import PaceError
 from pace.sync import state
 from pace.sync.run import RunArgs, run_sync
 from pace.sync.source import Listing, SessionInfo, SourceActivity, SourceError, SourceFile, login_hint
-from pace.sync.state import load_ledger, load_settings, run_lock, save_ledger, update_settings
+from pace.sync.state import load_ledger, load_settings, run_lock, save_ledger, tmp_dir, update_settings
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=ZoneInfo("Europe/Rome"))
 FIT = bytes(8) + b".FIT" + bytes(4)
@@ -155,7 +155,8 @@ def test_no_enabled_source_makes_no_call(fake):
 
 def test_window_is_local_days(fake):
     enable("a", "2026-11-01")  # older than the 30-day lookback
-    src = FakeSource("a", [ride("in", "2026-11-15T23:30:00"), ride("out", "2026-11-15T22:30:00")])
+    src = FakeSource("a", [ride("in", "2026-11-15T23:30:00"), ride("out", "2026-11-15T22:30:00"),
+                           ride("late", "2026-12-16T23:30:00")])  # 00:30 on Dec 17 in Rome: after `to`
     entry = go(src, dry_run=True)["sources"][0]
     assert set(entry) == {"source", "title", "status", "window", "uploaded", "matched", "renamed", "planned",
                           "failed", "remaining", "skipped", "hint", "message"}
@@ -248,7 +249,8 @@ def test_in_use_and_unexpected_source_errors(fake):
     assert fake.calls == []
 
 
-def test_list_failure_near_the_deadline_is_the_budget(fake):
+def test_list_failure_near_the_deadline_is_the_budget(fake, monkeypatch, capsys):
+    monkeypatch.setattr("pace.envelope.VERBOSE", True)
     enable("a", "2026-12-01")
     enable("b", "2026-12-01")
     t = [0.0]
@@ -257,7 +259,22 @@ def test_list_failure_near_the_deadline_is_the_budget(fake):
     b = FakeSource("b", [ride("r1", "2026-12-15T16:00:00")])
     data = go(a, b, clock=lambda: t[0])
     assert data["stopped"] == "budget" and [e["status"] for e in data["sources"]] == ["ok", "ok"]
+    assert [e["message"] for e in data["sources"]] == ["Not listed: the run's time ran out."] * 2
     assert b.calls == [] and fake.calls == []  # 5 s left: too little to list another source
+    logged = capsys.readouterr().err
+    assert "SourceError" in logged and "did not answer" not in logged  # the class name, never the text
+
+
+def test_enabled_source_not_installed_is_an_error(fake):
+    enable("a", "2026-12-01")
+    enable("gone", "2026-12-01")
+    src = FakeSource("a", [])
+    a, gone = go(src)["sources"]
+    assert a["status"] == "ok" and [c[0] for c in src.calls] == ["list"]
+    assert {k: gone[k] for k in ("source", "title", "status", "message")} == {
+        "source": "gone", "title": "gone", "status": "error", "message": "gone is enabled but not installed."}
+    assert all(gone[k] == [] for k in ("uploaded", "matched", "renamed", "planned", "failed", "remaining"))
+    assert fake.calls == [] and load_settings()["gone"]["last_run"]["status"] == "error"
 
 
 # --- ledger and Garmin lookup ---------------------------------------------------------------------
@@ -303,9 +320,11 @@ def test_dry_run_writes_nothing(fake):
     enable("a", "2026-12-01")
     src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
     fake.answers["get_activities_by_date"] = [row(1000000001, "2026-12-14 16:00:00")]
+    (tmp_dir() / "a-old.fit").write_bytes(FIT)  # a killed run's file: only a real run empties tmp/
     entry = go(src, dry_run=True)["sources"][0]
     assert ids(entry["matched"]) == ["r1"] and ids(entry["planned"]) == ["r2"]
     assert load_ledger() == {} and load_settings()["a"]["last_run"] is None
+    assert (tmp_dir() / "a-old.fit").read_bytes() == FIT
     assert not any(c[0] == "download" for c in src.calls) and "upload_activity" not in fake.methods()
 
 
