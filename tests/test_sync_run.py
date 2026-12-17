@@ -266,7 +266,7 @@ def test_a_listing_with_no_readable_ride_is_an_error(fake):
     empty = FakeSource("c", [])  # no ride at all is fine
     a, b, c = go(unreadable, invalid, empty)["sources"]
     assert (a["status"], a["message"], a["skipped"]) == ("error", "3 A rides could not be read.", 3)
-    assert (b["status"], b["message"], b["skipped"]) == ("error", "1 B rides could not be read.", 1)
+    assert (b["status"], b["message"], b["skipped"]) == ("error", "1 B ride could not be read.", 1)
     assert all(e[k] == [] for e in (a, b) for k in ("uploaded", "matched", "renamed", "planned", "remaining"))
     assert [(f["source_id"], f["new"]) for f in a["failed"]] == [("f", False)]  # nothing counted
     assert (c["status"], c["message"], c["skipped"]) == ("ok", None, 0)

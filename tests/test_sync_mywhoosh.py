@@ -265,13 +265,14 @@ def test_session_info():
 @pytest.mark.parametrize("left,remembered,login_answer,expect", [
     (timedelta(days=10), True, None, "old"),
     (timedelta(days=1), True, "ok", "new"),
-    # a renewal: in use or a transport or HTTP error keeps the old token; a refusal asks for a login at once
+    # a renewal: in use, a transport or HTTP error, or an answer of unknown shape keeps the old token; a refusal
+    # (a wrong password, device trust) asks for a login at once
     (timedelta(days=1), True, "in_use", "old"),
     (timedelta(days=1), True, "http_500", "old"),
     (timedelta(days=1), True, "down", "old"),
+    (timedelta(days=1), True, "odd", "old"),
     (timedelta(days=1), True, "trust", SourceError("auth_required", "")),
     (timedelta(days=1), True, "refused", SourceError("auth_required", "")),
-    (timedelta(days=1), True, "odd", SourceError("auth_required", "")),
     (timedelta(days=1), False, None, "old"),
     (timedelta(minutes=30), True, "ok", "new"),
     (timedelta(minutes=30), True, "in_use", SourceError("in_use", "")),

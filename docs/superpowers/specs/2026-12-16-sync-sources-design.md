@@ -148,7 +148,7 @@ A default run must return before the 5-minute timeout `/dash` gives it.
 1. Per source, in order: the session (the source makes sure it has a usable login, MyWhoosh below), then the list of its activities in the window.
    A failure sets the source's status (`auth_required`, `in_use`, `not_logged_in`, `error`) and the run goes on with the next source.
    The core drops a listed ride it cannot match or record (no string id, no aware start, a duration outside 0 to 7 days) and adds it to the source's `skipped`.
-   A listing with skipped rows and no readable ride sets `error` with "<n> <Title> rides could not be read.", so a changed answer format never looks like "nothing new"; nothing is uploaded or counted for it.
+   A listing with skipped rows and no readable ride sets `error` with "<n> <Title> rides could not be read." ("ride" for one), so a changed answer format never looks like "nothing new"; nothing is uploaded or counted for it.
    A partial count stays `ok`.
 2. Drop the rides the ledger holds as `on_garmin`, as `uploaded` with a Garmin id, and as `failed` with 3 attempts (unless `--from` or `--to` was given: an explicit range retries them).
    An `uploaded` ride without a Garmin id (a pending upload) stays for the lookup in step 3 only; it is never uploaded again from that status.
@@ -244,7 +244,8 @@ A built-in wins a name clash; a source that fails to load is logged (visible wit
   A wrong password: says so and prompts again.
 - Session before a run: a token valid for more than one hour is used.
   With a remembered password, a token that expires within 2 days is renewed by a new login; if that login answers `LoginType 4`, or fails in transport or with an HTTP error, the old token is used and the renewal waits for the next run.
-  A renewal MyWhoosh refuses (a wrong password, device trust, or any other answer that is not a login) gives `auth_required` with the login hint at once, so the athlete hears it before the token runs out.
+  A renewal MyWhoosh refuses (a wrong password or device trust) gives `auth_required` with the login hint at once, so the athlete hears it before the token runs out.
+  An answer of unknown shape (neither a login nor a refusal, for example a maintenance message) keeps the old token and the password, like `LoginType 4`.
   A refusal with `Success: false` or device trust also forgets the remembered password, so later runs neither retry it (the account could lock) nor trigger a device approval email each time.
   An expired token with a remembered password: new login (`LoginType 4` gives `in_use`, device trust gives `auth_required`).
   Without a remembered password: `auth_required` with the hint `cd <folder> && pace sync login mywhoosh --remember`.
@@ -289,7 +290,7 @@ All ids in tests and fixtures are synthetic.
 - Run flow with a fake source and a fake `safe_call`: success then rename, a refused rename, a deferred rename sent by the next run, duplicate, pending then id found on the next run, `--dry-run` with no download and no upload, lock busy, a source error next to a healthy source.
 - A listing with only skipped rows (`error`) and one with some (`ok`); a failed download skipped while a second in a row stops its source; a dry run counting no lost pending upload; a found pending upload dropping the cached lists.
 - Budget: two sources uploaded newest first across both; the budget running out mid-run (`stopped: "budget"`, `remaining` listing the rides not tried, nothing counted); a Garmin `rate_limited` stopping the run while a source failure stops only its source; a slow source download cut by `timeout_s`.
-- MyWhoosh client with fake HTTP: login success, device trust, `LoginType 4`, wrong password, 401 with and without a remembered password, renewal near expiry (refused: `auth_required` at once; in use or no answer: the old token), paging stop, gzip, a bad FIT header.
+- MyWhoosh client with fake HTTP: login success, device trust, `LoginType 4`, wrong password, 401 with and without a remembered password, renewal near expiry (refused: `auth_required` at once; in use, no answer or an unknown answer: the old token), paging stop, gzip, a bad FIT header.
 - Registry: built-in plus an entry point source, a name clash, a source that fails to load.
 - Login dir: modes 0700 and 0600, its `.gitignore`, logout keeping the device id.
 - Skill drift tests as above.
@@ -315,6 +316,6 @@ All ids in tests and fixtures are synthetic.
 - Garmin throttling or not answering stops the whole run (every source uploads to the same Garmin); a 5xx skips the ride and only a second one in a row stops the run; a source failure stops only that source.
 - A failed download skips its ride, and only a second one in a row of the same source stops that source, as a 5xx does for the run.
 - A listing with skipped rows and no readable ride is an `error`, not "nothing new".
-- A renewal MyWhoosh refuses asks for a login at once; only in use or no answer keeps the old token.
+- A renewal MyWhoosh refuses asks for a login at once; in use, no answer or an unknown answer keeps the old token.
 - A rename that was not sent (budget spent, throttle, no answer) is sent by the next run; a refused rename is not retried.
 - Built-in sources listed in code, third-party ones from the entry point.

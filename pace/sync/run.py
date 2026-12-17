@@ -360,7 +360,8 @@ class _Run:
                 s.rides.append(ride)
         s.entry["skipped"] = skipped
         if skipped and not valid:  # not "nothing new": the source's answer may have changed shape
-            s.entry.update(status="error", message=f"{skipped} {s.entry['title']} rides could not be read.")
+            rides = "ride" if skipped == 1 else "rides"
+            s.entry.update(status="error", message=f"{skipped} {s.entry['title']} {rides} could not be read.")
 
     # step 2: the ledger
 

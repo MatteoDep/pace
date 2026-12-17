@@ -162,6 +162,11 @@ def _transport() -> Iterator[None]:
         raise SourceError("error", f"MyWhoosh did not answer ({type(exc).__name__}).") from None
 
 
+class _Refused(SourceError):
+    """MyWhoosh refused the remembered login (a wrong password or device trust): only a new login by the athlete
+    helps, so even a renewal with a still valid token says so at once."""
+
+
 def _default_http() -> requests.Session:
     http = requests.Session()
     http.headers["User-Agent"] = USER_AGENT
@@ -325,7 +330,7 @@ class MyWhooshSource:
             raise SourceError("in_use", _IN_USE_RUN)
         if kind == "trust" or answer.get("Success") is False:
             store.delete("credentials.json")
-            raise SourceError("auth_required", f"MyWhoosh refused the remembered login ({_said(answer)}), "
+            raise _Refused("auth_required", f"MyWhoosh refused the remembered login ({_said(answer)}), "
                               "so pace forgot the password: log in again.", login_hint(self.name))
         raise SourceError("auth_required", f"MyWhoosh did not accept the remembered login ({_said(answer)}).",
                           login_hint(self.name))
@@ -351,10 +356,10 @@ class MyWhooshSource:
                 return sess
             try:
                 return self._relogin(store, creds, deadline)
-            except SourceError as exc:
-                if exc.status not in ("in_use", "error"):  # refused: the athlete must log in, so say it now
-                    raise
-                self._renew_later = True  # in use or no answer: the old token still works, the next run renews it
+            except _Refused:  # the athlete must log in again: say it now, not when the token runs out
+                raise
+            except SourceError:  # in use, no answer or an unknown one: the old token still works, the next run renews
+                self._renew_later = True
                 return sess
         if creds is None:
             raise SourceError("auth_required", "The MyWhoosh login has expired.", login_hint(self.name))
