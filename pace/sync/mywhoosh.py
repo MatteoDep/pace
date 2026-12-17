@@ -34,7 +34,7 @@ RENEW = timedelta(days=2)  # ...and renewed with a remembered password once it e
 PAGE_LIMIT = 20  # the server ignores it today: paging follows totalPages
 MAX_PAGES = 100
 LOGIN_TRIES = 3
-CHUNK_BYTES = 2**16
+CHUNK_BYTES = 8 * 1024  # small, so the deadline check between chunks bites soon
 USER_AGENT = "pace"
 
 _LOGGED_IN, _IN_USE, _DEVICE_TRUST = 1, 4, 6  # LoginType answers
@@ -71,9 +71,9 @@ def _time(value: Any) -> datetime | None:
         return None
     try:
         t = datetime.fromisoformat(value)
-    except ValueError:
+        return t.astimezone(UTC) if t.tzinfo is not None else None
+    except (ValueError, OverflowError):  # OverflowError: a zone shifting it past the datetime range
         return None
-    return t.astimezone(UTC) if t.tzinfo is not None else None
 
 
 def _id(value: Any) -> str | None:
@@ -86,13 +86,15 @@ def _text(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def _ride(row: Any) -> SourceActivity | None:
-    """A listed ride, or None when the row lacks what matching and the download need."""
-    if not isinstance(row, dict):
-        return None
+def _start(row: Any) -> datetime | None:
+    return _time(row.get("startDatetime")) if isinstance(row, dict) else None
+
+
+def _ride(row: dict, start: datetime) -> SourceActivity | None:
+    """The listed ride starting at `start`, or None when the row lacks what matching and the download need."""
     source_id, ref = _id(row.get("id")), _id(row.get("activityFileId"))
-    start, duration = _time(row.get("startDatetime")), parse_duration(row.get("rideDuration"))
-    if source_id is None or ref is None or start is None or duration is None:
+    duration = parse_duration(row.get("rideDuration"))
+    if source_id is None or ref is None or duration is None:
         return None
     return SourceActivity(source_id, start, duration, title=_text(row.get("title")) or _text(row.get("routeName")),
                           sport=_text(row.get("sportType")), ref=ref)
@@ -115,10 +117,11 @@ def _login_kind(answer: dict) -> str:
 
 
 def _said(answer: dict) -> str:
-    """MyWhoosh's own short status text (never the raw body), printable and capped."""
+    """MyWhoosh's own short status text (never the raw body): printable, without any word holding an `@` (an
+    echoed email), capped."""
     text = answer.get("Message")
-    text = "".join(c for c in text if c.isprintable()).strip()[:200] if isinstance(text, str) else ""
-    return text or "no reason given"
+    text = "".join(c for c in text if c.isprintable()) if isinstance(text, str) else ""
+    return " ".join(word for word in text.split() if "@" not in word)[:200] or "no reason given"
 
 
 def _saved_session(store: LoginStore) -> dict | None:
@@ -225,8 +228,8 @@ class MyWhooshSource:
         return SessionInfo(sess is not None, _credentials(store) is not None, expires_at)
 
     def list(self, store: LoginStore, start: datetime, end: datetime, timeout_s: float) -> Listing:
-        """The rides starting in [start, end), in MyWhoosh's order (newest first); rows lacking what a ride needs
-        are skipped and counted."""
+        """The rides starting in [start, end), in MyWhoosh's order (newest first). A row whose start is unknown, or
+        inside the window but lacking what a ride needs, is skipped and counted; rows outside it are dropped."""
         call = self._call(store, timeout_s)
         rides = []
         skipped = 0
@@ -237,12 +240,17 @@ class MyWhooshSource:
                 raise SourceError("error", "MyWhoosh answered without an activity list.")
             oldest = None
             for row in rows:
-                ride = _ride(row)
-                if ride is None:
+                begins = _start(row)
+                if begins is None:
                     skipped += 1
                     continue
-                oldest = ride.start if oldest is None else min(oldest, ride.start)
-                if start <= ride.start < end:
+                oldest = begins if oldest is None else min(oldest, begins)
+                if not start <= begins < end:
+                    continue
+                ride = _ride(row, begins)
+                if ride is None:
+                    skipped += 1
+                else:
                     rides.append(ride)
             if not rows or (oldest is not None and oldest < start) or not _more_pages(data, page):
                 break
@@ -381,10 +389,11 @@ class MyWhooshSource:
     def _fetch(self, url: str, deadline: float) -> bytes:
         """The file at the signed URL, with no Bearer header: streamed, at most MAX_FILE_BYTES, by the deadline."""
         with _transport():
-            resp = self.http.get(url, headers={"User-Agent": USER_AGENT},
-                                 timeout=self._timeout(FILE_TIMEOUT_S, deadline), stream=True)
+            timeout = self._timeout(FILE_TIMEOUT_S, deadline)
+            resp = self.http.get(url, headers={"User-Agent": USER_AGENT}, timeout=timeout, stream=True,
+                                 allow_redirects=False)  # a redirect could lead to plain http
             try:
-                if not 200 <= resp.status_code < 300:
+                if resp.status_code != 200:  # a 3xx too
                     raise SourceError("error", f"MyWhoosh's file storage answered HTTP {resp.status_code}.")
                 data = bytearray()
                 for chunk in resp.iter_content(CHUNK_BYTES):

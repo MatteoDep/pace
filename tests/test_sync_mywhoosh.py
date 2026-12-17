@@ -79,6 +79,7 @@ class Sent:
     headers: dict
     timeout: float
     stream: bool
+    redirects: bool
 
 
 class Clock:
@@ -104,8 +105,9 @@ class FakeHTTP:
     def sent_to(self, url: str) -> list[Sent]:
         return [s for s in self.sent if s.url == url]
 
-    def _answer(self, method: str, url: str, body: Any, headers: Any, timeout: Any, stream: bool) -> Resp:
-        self.sent.append(Sent(method, url, body, dict(headers or {}), timeout, stream))
+    def _answer(self, method: str, url: str, body: Any, headers: Any, timeout: Any, stream: bool,
+                redirects: bool) -> Resp:
+        self.sent.append(Sent(method, url, body, dict(headers or {}), timeout, stream, redirects))
         if self.clock and method == "POST":
             self.clock.t += self.clock.tick
         if not self.answers.get(url):
@@ -116,10 +118,10 @@ class FakeHTTP:
         return answer
 
     def post(self, url, json=None, headers=None, timeout=None):
-        return self._answer("POST", url, json, headers, timeout, False)
+        return self._answer("POST", url, json, headers, timeout, False, True)
 
-    def get(self, url, headers=None, timeout=None, stream=False):
-        return self._answer("GET", url, None, headers, timeout, stream)
+    def get(self, url, headers=None, timeout=None, stream=False, allow_redirects=True):
+        return self._answer("GET", url, None, headers, timeout, stream, allow_redirects)
 
 
 def ok_login(exp: datetime = NOW + timedelta(days=15)) -> Resp:
@@ -292,6 +294,9 @@ def test_token_reuse_renewal_and_expiry(left, remembered, login_answer, expect):
         assert http.sent_to(LIST_URL)[0].headers["Authorization"] == f"Bearer {used}"
         assert saved(store, "session.json")["access_token"] == used
     assert len(http.sent_to(LOGIN_URL)) == (1 if login_answer else 0)
+    if login_answer:  # the unattended login sends the stored device and the remembered email and password
+        body = http.sent_to(LOGIN_URL)[0].json
+        assert (body["DeviceId"], body["Username"], body["Password"]) == ("device-1", EMAIL, PASSWORD)
     forgotten = login_answer in ("trust", "refused")  # a refusal forgets the password; in use keeps it
     assert (store.read("credentials.json") is None) == (forgotten or not remembered)
 
@@ -406,6 +411,18 @@ def test_list_bad_rows_title_fallback_and_paging_bounds(monkeypatch):
     assert err.value.status == "error"
 
 
+def test_list_counts_only_rows_that_may_be_in_the_window():
+    store = logged_in()
+    rows = [row(1, "2026-12-15T10:00:00Z"),
+            row(2, "2026-12-18T10:00:00Z", rideDuration="bad"),  # after the window: not counted
+            row(3, "0001-01-01T00:00:00+01:00"),  # out of the datetime range: an unknown start, counted
+            row(4, "2026-11-01T10:00:00Z", rideDuration="bad")]  # before the window: not counted, ends the paging
+    http = FakeHTTP({LIST_URL: [page(rows, 1, 3)]})
+    listing = make(http).list(store, *WINDOW, 100)
+    assert [a.source_id for a in listing.activities] == ["1"] and listing.skipped == 1
+    assert len(http.sent_to(LIST_URL)) == 1
+
+
 def test_401_logs_in_again_once():
     store = logged_in(token=OLD, expires=NOW + timedelta(days=10))
     http = FakeHTTP({LIST_URL: [Resp(401, {}), page([row(1, "2026-12-15T10:00:00Z")])], LOGIN_URL: [ok_login()]})
@@ -480,6 +497,16 @@ def test_errors_never_carry_urls_or_secrets():
     with pytest.raises(SourceError) as err:
         make(http, said=said).login(LoginStore("mywhoosh"), remember=True)
     assert PASSWORD not in err.value.message and not any(PASSWORD in s for s in said)
+    said.clear()  # MyWhoosh echoing the email: that word is dropped from what is said and raised
+    http.queue(LOGIN_URL, refused(f"No account for {EMAIL}."), refused(f"<{EMAIL}>"), refused("x"))
+    with pytest.raises(SourceError):
+        make(http, said=said).login(LoginStore("mywhoosh"), remember=False)
+    assert any("No account for" in s for s in said) and not any("@" in s for s in said)
+    store = logged_in(token=OLD, expires=NOW - timedelta(days=1))
+    http.queue(LOGIN_URL, refused(f"Blocked: {EMAIL}"))
+    with pytest.raises(SourceError) as err:
+        make(http).list(store, *WINDOW, 100)
+    assert "Blocked:" in err.value.message and "@" not in err.value.message
     http.queue(LOGIN_URL, Resp(200, b"<html>Password=pw-123</html>"))
     with pytest.raises(SourceError) as err:
         make(http, said=said).login(LoginStore("mywhoosh"), remember=True)
@@ -542,6 +569,16 @@ def test_file_limits():
         src.download(store, RIDE, 100)
     assert err.value.status == "error" and "50 MB" in err.value.message
     assert endless.closed and endless.pulled == MAX_FILE_BYTES // 2**20 + 1  # stopped at the limit
+
+
+def test_the_file_link_is_never_followed_elsewhere():
+    store = logged_in()
+    moved = Resp(302, b"")
+    http = FakeHTTP({DOWNLOAD_URL: [Resp(200, {"data": FILE_URL})], FILE_URL: [moved]})
+    with pytest.raises(SourceError) as err:
+        make(http).download(store, RIDE, 100)
+    assert err.value.status == "error" and "302" in err.value.message and "SIG" not in err.value.message
+    assert moved.closed and http.sent_to(FILE_URL)[0].redirects is False
 
 
 def test_logout_keeps_the_device():
