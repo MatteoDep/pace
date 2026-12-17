@@ -120,11 +120,25 @@ def test_sources_rows(monkeypatch):
     rows = {r["name"]: r for r in invoke("sync", "sources")["data"]}
     assert rows["fake"]["expires_at"] == expires.isoformat() and rows["fake"]["last_run"]["uploaded"] == 1
     assert rows["fake"]["gave_up"] == [{"source_id": "r1", "start": "s", "title": "T", "code": "rejected",
-                                        "message": "m"}]
+                                        "message": "m", "at": "t"}]
     assert rows["bad"] | {} == {"name": "bad", "title": "BAD", "builtin": False, "enabled": False, "since": None,
                                 "logged_in": False, "remembered": False, "expires_at": None, "last_run": None,
                                 "gave_up": []}
     assert load_ledger()["fake"]["r1"] == failed
+
+
+def test_sources_skips_ledger_records_it_cannot_read(monkeypatch):
+    monkeypatch.setattr("pace.commands.sync.registry.available",
+                        lambda: {"fake": FakeSource("fake"), "other": FakeSource("other")})
+    failed = {"status": "failed", "attempts": 3, "start": "s", "title": "T", "at": "t",
+              "error": {"code": "rejected", "message": "m"}}
+    save_ledger({"fake": {"r1": failed, "r2": "junk", "r3": None, "r4": ["x"], "r5": {**failed, "error": "oops"},
+                          "r6": {**failed, "attempts": "3"}, "r7": {**failed, "attempts": True}},
+                 "other": ["not", "a", "map"]})
+    rows = {r["name"]: r for r in invoke("sync", "sources")["data"]}  # a hand-edited ledger is no internal error
+    assert [(g["source_id"], g["code"], g["message"]) for g in rows["fake"]["gave_up"]] == [
+        ("r1", "rejected", "m"), ("r5", None, None)]
+    assert rows["other"]["gave_up"] == []
 
 
 def test_login_outcomes(monkeypatch):

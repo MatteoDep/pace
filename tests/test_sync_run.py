@@ -251,6 +251,25 @@ def test_bad_source_rides_are_skipped(fake):
     ], skipped=2)
     entry = go(src, dry_run=True)["sources"][0]
     assert entry["skipped"] == 8 and entry["planned"] == [{"source_id": "ok", "start": aware + "Z", "title": None}]
+    assert entry["status"] == "ok" and entry["message"] is None  # some rides read: the source works
+
+
+def test_a_listing_with_no_readable_ride_is_an_error(fake):
+    for name in ("a", "b", "c"):
+        enable(name, "2026-12-01")
+    gave_up = rec("failed", "2026-12-14T16:00:00", attempts=3, error={"code": "rejected", "message": "bad"})
+    seed("a", {"f": gave_up})
+    unreadable = FakeSource("a", [], skipped=3)  # the source could read none of its rows
+    invalid = FakeSource("b", [ride("nan", "2026-12-15T16:00:00", dur=float("nan"))])  # nor could the core
+    empty = FakeSource("c", [])  # no ride at all is fine
+    a, b, c = go(unreadable, invalid, empty)["sources"]
+    assert (a["status"], a["message"], a["skipped"]) == ("error", "3 A rides could not be read.", 3)
+    assert (b["status"], b["message"], b["skipped"]) == ("error", "1 B rides could not be read.", 1)
+    assert all(e[k] == [] for e in (a, b) for k in ("uploaded", "matched", "renamed", "planned", "remaining"))
+    assert [(f["source_id"], f["new"]) for f in a["failed"]] == [("f", False)]  # nothing counted
+    assert (c["status"], c["message"], c["skipped"]) == ("ok", None, 0)
+    assert fake.calls == [] and load_ledger()["a"] == {"f": gave_up} and "b" not in load_ledger()
+    assert load_settings()["a"]["last_run"]["status"] == "error"
 
 
 def test_source_problems_stay_in_their_entry(fake):
@@ -322,8 +341,9 @@ def test_ledger_skips_known_rides_and_given_up_unless_explicit(fake):
                "f1": rec("failed", "2026-12-14T16:00:00", attempts=1, error=refused)})
     entry = go(src, dry_run=True)["sources"][0]
     assert ids(entry["planned"]) == ["new", "f1"]  # newest first
-    assert [(f["source_id"], f["attempts"], f["gave_up"], f["new"], f["code"]) for f in entry["failed"]] == [
-        ("f1", 1, False, False, "rejected"), ("f3", 3, True, False, "rejected")]
+    seeded = utc_iso(NOW - timedelta(hours=2))  # `at` is the ledger record's, not the run's
+    assert [(f["source_id"], f["attempts"], f["gave_up"], f["new"], f["code"], f["at"]) for f in entry["failed"]] == [
+        ("f1", 1, False, False, "rejected", seeded), ("f3", 3, True, False, "rejected", seeded)]
     entry = go(src, dry_run=True, from_=date(2026, 12, 1), to=date(2026, 12, 16))["sources"][0]
     assert "f3" in ids(entry["planned"])
 
@@ -359,6 +379,18 @@ def test_dry_run_writes_nothing(fake):
     assert not any(c[0] == "download" for c in src.calls) and "upload_activity" not in fake.methods()
 
 
+def test_dry_run_counts_no_lost_upload(fake, invalidated):
+    enable("a", "2026-12-01")
+    seed("a", {"lost": rec("uploaded", "2026-12-14T16:00:00", rename="pending", at=NOW - timedelta(days=2)),
+               "found": rec("uploaded", "2026-12-15T16:00:00", rename="pending")})
+    before = load_ledger()
+    fake.answers["get_activities_by_date"] = [row(1000000001, "2026-12-15 16:00:00")]
+    src = FakeSource("a", [ride("lost", "2026-12-14T16:00:00"), ride("found", "2026-12-15T16:00:00")])
+    entry = go(src, dry_run=True)["sources"][0]
+    assert entry["failed"] == [] and entry["planned"] == []  # a real run fails `lost`, and uploads it later
+    assert load_ledger() == before and invalidated == []
+
+
 def test_pending_upload_found_later_or_failed_after_a_day(fake):
     enable("a", "2026-12-01")
     src = FakeSource("a", [ride("p1", "2026-12-15T16:00:00"), ride("p2", "2026-12-14T16:00:00"),
@@ -375,6 +407,19 @@ def test_pending_upload_found_later_or_failed_after_a_day(fake):
     entry = data["sources"][0]
     assert [(f["source_id"], f["new"]) for f in entry["failed"]] == [("p2", True)]
     assert entry["matched"] == entry["remaining"] == []
+
+
+def test_a_pending_upload_found_drops_the_cached_lists(fake, invalidated):
+    # untitled, so no rename follows: the lookup alone tells that the cached lists may lack the ride
+    enable("a", "2026-12-01")
+    seed("a", {"p": rec("uploaded", "2026-12-15T16:00:00", title=None)})
+    fake.answers["get_activities_by_date"] = [row(1000000001, "2026-12-15 16:00:00")]
+    go(FakeSource("a", [ride("p", "2026-12-15T16:00:00", title=None)]))
+    assert fake.methods() == ["get_activities_by_date"] and set(INVALIDATE) <= set(invalidated)
+    assert (load_ledger()["a"]["p"]["garmin_id"], load_ledger()["a"]["p"]["rename"]) == (1000000001, None)
+    invalidated.clear()
+    go(FakeSource("a", [ride("p", "2026-12-15T16:00:00", title=None)]))  # nothing found, nothing sent
+    assert invalidated == []
 
 
 def test_garmin_lookup_failure_stops_the_run(fake):
@@ -617,6 +662,9 @@ def test_refusals_count_then_give_up(fake):
         failed = go(src)["sources"][0]["failed"][0]
         assert (failed["attempts"], failed["new"], failed["gave_up"]) == (attempt, True, attempt == 3)
         assert (failed["code"], failed["message"]) == ("rejected", "Garmin rejected the request (400): bad")
+    assert failed == {"source_id": "r1", "start": "2026-12-15T16:00:00Z", "title": "T", "code": "rejected",
+                      "message": "Garmin rejected the request (400): bad", "attempts": 3, "gave_up": True, "new": True,
+                      "at": "2026-12-16T08:00:00Z"}  # when this run gave it up
     src.calls.clear()
     failed = go(src)["sources"][0]["failed"][0]
     assert (failed["new"], failed["gave_up"]) == (False, True)
@@ -640,21 +688,54 @@ def test_bad_file_is_a_refusal(fake):
     assert "upload_activity" not in fake.methods()
 
 
-def test_source_failure_stops_only_that_source(fake):
-    for name in ("a", "b", "c"):
+def downloads(src: FakeSource) -> list[str]:
+    return [c[1][1].source_id for c in src.calls if c[0] == "download"]
+
+
+def test_a_failed_download_skips_only_that_ride(fake, monkeypatch, capsys):
+    monkeypatch.setattr("pace.envelope.VERBOSE", True)
+    enable("a", "2026-12-01")
+    enable("b", "2026-12-01")
+    secret = KeyError("https://x?X-Amz-Signature=SECRET")
+    a = FakeSource("a", [ride("a2", "2026-12-15T16:00:00"), ride("a1", "2026-12-13T16:00:00")],
+                   download_errors={"a2": SourceError("error", "The MyWhoosh file is not ready yet.")})
+    b = FakeSource("b", [ride("b3", "2026-12-14T16:00:00"), ride("b2", "2026-12-12T16:00:00"),
+                         ride("b1", "2026-12-11T16:00:00")], download_errors={"b3": secret, "b1": secret})
+    data = go(a, b)
+    ea, eb = data["sources"]
+    # a2 goes to remaining uncounted, and a1 goes out; in b a success between two failures resets the count
+    assert (ea["status"], ea["message"], ids(ea["remaining"]), ids(ea["uploaded"])) == ("ok", None, ["a2"], ["a1"])
+    assert (eb["status"], eb["message"], ids(eb["remaining"]), ids(eb["uploaded"])) == ("ok", None, ["b3", "b1"],
+                                                                                         ["b2"])
+    assert downloads(a) == ["a2", "a1"] and downloads(b) == ["b3", "b2", "b1"]
+    assert ea["failed"] == eb["failed"] == [] and set(load_ledger()["a"]) == {"a1"} and data["stopped"] is None
+    assert set(load_ledger()["b"]) == {"b2"} and "SECRET" not in capsys.readouterr().err
+
+
+def test_a_second_failed_download_in_a_row_stops_the_source(fake):
+    for name in ("a", "b", "c", "d"):
         enable(name, "2026-12-01")
-    src_a = FakeSource("a", [ride("a1", "2026-12-14T16:00:00"), ride("a2", "2026-12-15T16:00:00")],
-                       download_errors={"a2": SourceError("error", "MyWhoosh did not answer")})
-    src_b = FakeSource("b", [ride("b1", "2026-12-13T16:00:00")])
-    src_c = FakeSource("c", [ride("c1", "2026-12-12T16:00:00")],
-                       download_errors={"c1": KeyError("https://x?X-Amz-Signature=SECRET")})
-    a, b, c = go(src_a, src_b, src_c)["sources"]
-    assert a["status"] == "error" and a["message"] == "MyWhoosh did not answer"
-    assert ids(a["remaining"]) == ["a2", "a1"] and a["failed"] == []
-    assert [c_[1][1].source_id for c_ in src_a.calls if c_[0] == "download"] == ["a2"]
-    assert len(b["uploaded"]) == 1
-    assert c["status"] == "error" and "KeyError" in c["message"] and "SECRET" not in c["message"]
-    assert "c1" not in load_ledger().get("c", {})
+    late = SourceError("error", "The MyWhoosh file is not ready yet.")
+    # newest first across sources: a3, b2 (fine), a2, c2, d2, a1, c1, d1
+    a = FakeSource("a", [ride("a3", "2026-12-15T16:00:00"), ride("a2", "2026-12-13T16:00:00"),
+                         ride("a1", "2026-12-10T16:00:00")],
+                   download_errors={"a3": late, "a2": SourceError("error", "MyWhoosh did not answer")})
+    b = FakeSource("b", [ride("b2", "2026-12-14T16:00:00")])
+    c = FakeSource("c", [ride("c2", "2026-12-12T16:00:00"), ride("c1", "2026-12-09T16:00:00")],
+                   download_errors={"c2": KeyError("https://x?X-Amz-Signature=SECRET"),
+                                    "c1": KeyError("https://x?X-Amz-Signature=SECRET")})
+    d = FakeSource("d", [ride("d2", "2026-12-11T16:00:00"), ride("d1", "2026-12-08T16:00:00")],
+                   download_errors={"d2": SourceError("auth_required", "expired")})  # stops its source at once
+    ea, eb, ec, ed = go(a, b, c, d)["sources"]
+    assert (ea["status"], ea["message"], ids(ea["remaining"])) == ("error", "MyWhoosh did not answer",
+                                                                   ["a3", "a2", "a1"])
+    assert downloads(a) == ["a3", "a2"] and ea["failed"] == []  # another source's ride between keeps the row
+    assert ids(eb["uploaded"]) == ["b2"] and eb["status"] == "ok"
+    assert ec["status"] == "error" and "KeyError" in ec["message"] and "SECRET" not in ec["message"]
+    assert ids(ec["remaining"]) == ["c2", "c1"] and downloads(c) == ["c2", "c1"]
+    assert (ed["status"], ed["hint"], ids(ed["remaining"]), downloads(d)) == (
+        "auth_required", login_hint("d"), ["d2", "d1"], ["d2"])
+    assert set(load_ledger()) == {"b"}
 
 
 @pytest.mark.parametrize("err,stopped", [(ApiError("rate_limited", "429", 429), "rate_limited"),

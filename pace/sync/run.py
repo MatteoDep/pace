@@ -176,6 +176,14 @@ def _ride(a: SourceActivity) -> dict[str, Any]:
     return {"source_id": a.source_id, "start": _utc(a.start), "title": a.title}
 
 
+def _status(exc: Exception) -> str:
+    """The source status a source call's exception stands for: a SourceError's own (`ok` or an unknown one read
+    as `error`), else `error`."""
+    if isinstance(exc, SourceError) and exc.status in STATUSES and exc.status != "ok":
+        return exc.status
+    return "error"
+
+
 def _type_key(row: dict) -> Any:
     kind = row.get("activityType")
     return kind.get("typeKey") if isinstance(kind, dict) else None
@@ -212,6 +220,7 @@ class _Source:
     entry: dict[str, Any]
     rides: list[SourceActivity] = field(default_factory=list)  # valid, in the window, one per source_id
     counted: set[str] = field(default_factory=set)  # source ids whose failure this run counted
+    download_failed: bool = False  # its last download raised: one more in a row stops the source
 
     @property
     def store(self) -> LoginStore:
@@ -238,6 +247,7 @@ class _Run:
         self.waiting: list[tuple[SourceActivity, dict, dict]] = []  # this run's pending uploads: ledger, output
         self.server_errors = 0  # upload answers in a row that were a 5xx
         self.sent = False  # Garmin took an upload
+        self.found = False  # step 3 found an earlier upload: cached lists made before Garmin listed it lack it
         self.renamed: list[int] = []  # ids of the activities renamed
 
     def left(self) -> float:
@@ -299,11 +309,11 @@ class _Run:
     def source_failed(self, s: _Source, exc: Exception) -> bool:
         """A source call raised: the source's status, or the budget running out when too little time is left
         (True, and only the exception's class name is logged)."""
+        status = _status(exc)
         if isinstance(exc, SourceError):
-            status = exc.status if exc.status in STATUSES and exc.status != "ok" else "error"
             message, hint = exc.message, exc.hint
         else:  # its text may hold a signed URL or a token
-            status, message, hint = "error", f"{s.entry['title']} failed: {type(exc).__name__}", None
+            message, hint = f"{s.entry['title']} failed: {type(exc).__name__}", None
         if status == "error" and self.left() < SOURCE_MARGIN_S:
             self.stopped = self.stopped or "budget"
             log(f"sync: {s.name}: {type(exc).__name__} with under {SOURCE_MARGIN_S:.0f} s left; counted as the budget")
@@ -337,15 +347,20 @@ class _Run:
             s.entry.update(status="error", message=f"{s.entry['title']} failed: no activity list")
             return
         skipped = listing.skipped if type(listing.skipped) is int and listing.skipped > 0 else 0
+        valid = 0
         seen: set[str] = set()
         for item in listing.activities:
             ride = _valid(item)
             if ride is None:
                 skipped += 1
-            elif ride.source_id not in seen and s.first <= self.day(ride.start) <= s.last:
+                continue
+            valid += 1
+            if ride.source_id not in seen and s.first <= self.day(ride.start) <= s.last:
                 seen.add(ride.source_id)
                 s.rides.append(ride)
         s.entry["skipped"] = skipped
+        if skipped and not valid:  # not "nothing new": the source's answer may have changed shape
+            s.entry.update(status="error", message=f"{skipped} {s.entry['title']} rides could not be read.")
 
     # step 2: the ledger
 
@@ -402,7 +417,8 @@ class _Run:
             row = find_match(ride, rows)
             if row is not None:
                 rec.update(garmin_id=row["activityId"], rename="pending" if rec.get("title") else None, at=self.at)
-            else:
+                self.found = True
+            elif not self.args.dry_run:  # a dry run counts nothing
                 sent = _aware(rec.get("at"))
                 if sent is None or self.now - sent >= PENDING_GRACE:
                     rec.update(status="failed", rename=None, attempts=_attempts(rec) + 1, error=dict(_LOST),
@@ -468,13 +484,14 @@ class _Run:
 
     async def upload(self, s: _Source, ride: SourceActivity) -> bool:
         """Download one ride and upload it. True when the ledger holds the outcome; False when the ride goes to
-        `remaining`, uncounted (a source failure, a 5xx, Garmin trouble). Raises PaceError(auth_required)."""
+        `remaining`, uncounted (a failed download, a 5xx, Garmin trouble). Raises PaceError(auth_required)."""
         assert s.source is not None  # a source not installed lists no ride
         try:
             file = await asyncio.to_thread(s.source.download, s.store, ride, self.left() - SOURCE_MARGIN_S)
-        except Exception as exc:  # noqa: BLE001 -- the source stops for this run, the others go on
-            self.source_failed(s, exc)
+        except Exception as exc:  # noqa: BLE001 -- the ride or its source stops for this run, the others go on
+            self.download_failed(s, exc)
             return False
+        s.download_failed = False
         try:
             data = prepare_file(file)
         except BadFile as exc:
@@ -515,6 +532,17 @@ class _Run:
         else:
             await self.uploaded(s, ride, garmin_id)
         return True
+
+    def download_failed(self, s: _Source, exc: Exception) -> None:
+        """A download raised. A first `error` in a row of this source leaves only that ride for the next run (a file
+        not ready yet, one file the source cannot give), as a Garmin 5xx does; a second in a row, or any other
+        status, stops the source; with too little time left it is the budget (source_failed)."""
+        if _status(exc) == "error" and not s.download_failed and self.left() >= SOURCE_MARGIN_S:
+            s.download_failed = True
+            why = exc.message if isinstance(exc, SourceError) else type(exc).__name__  # never an exception's text
+            log(f"sync: {s.name}: a download failed ({why}); the ride waits for the next run")
+            return
+        self.source_failed(s, exc)
 
     async def duplicate(self, s: _Source, ride: SourceActivity, garmin_id: int | None) -> None:
         """Garmin already holds the ride: `on_garmin`, with its id looked up by time when the answer had none
@@ -570,14 +598,16 @@ class _Run:
             self.waiting = still
 
     def drop_cache(self) -> None:
-        """Step 6: after an upload or a rename, drop the cached activity lists and the renamed activities."""
-        if self.sent or self.renamed:
+        """Step 6: after an upload, a rename or an earlier upload found in step 3, drop the cached activity lists
+        and the renamed activities."""
+        if self.sent or self.found or self.renamed:
             invalidate(INVALIDATE + tuple(f"get_activity:{i}" for i in self.renamed))
 
     # output
 
     def failed(self, s: _Source) -> list[dict]:
-        """Every ride the ledger holds as failed inside the window, newest first; `new` when this run counted it."""
+        """Every ride the ledger holds as failed inside the window, newest first; `new` when this run counted it,
+        `at` the record's time (ISO UTC: when it last failed, so for a given-up ride when it was given up)."""
         out: list[tuple[datetime, dict]] = []
         for sid, rec in self.ledger.get(s.name, {}).items():
             start = _aware(rec.get("start")) if isinstance(rec, dict) and rec.get("status") == "failed" else None
@@ -587,7 +617,7 @@ class _Run:
             n = _attempts(rec)
             out.append((start, {"source_id": sid, "start": rec["start"], "title": rec.get("title"),
                                 "code": err.get("code"), "message": err.get("message"), "attempts": n,
-                                "gave_up": n >= MAX_ATTEMPTS, "new": sid in s.counted}))
+                                "gave_up": n >= MAX_ATTEMPTS, "new": sid in s.counted, "at": rec.get("at")}))
         out.sort(key=lambda p: p[0], reverse=True)
         return [f for _, f in out]
 

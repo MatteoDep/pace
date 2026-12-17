@@ -35,11 +35,20 @@ def _session(source: Source) -> tuple[bool, bool, str | None]:
     return bool(info.logged_in), bool(info.remembered), info.expires_at.isoformat() if info.expires_at else None
 
 
-def _gave_up(records: dict[str, dict]) -> list[dict]:
-    return [{"source_id": sid, "start": r.get("start"), "title": r.get("title"),
-             "code": (r.get("error") or {}).get("code"), "message": (r.get("error") or {}).get("message")}
-            for sid, r in records.items()
-            if r.get("status") == "failed" and (r.get("attempts") or 0) >= MAX_ATTEMPTS]
+def _gave_up(records: object) -> list[dict]:
+    """The rides given up, `at` being when (ISO UTC); a record that is not what pace writes (a hand-edited ledger)
+    is skipped, never an internal error."""
+    rows = []
+    for sid, r in records.items() if isinstance(records, dict) else ():
+        if not isinstance(r, dict) or r.get("status") != "failed":
+            continue
+        attempts = r.get("attempts")
+        if type(attempts) is not int or attempts < MAX_ATTEMPTS:
+            continue
+        err = r["error"] if isinstance(r.get("error"), dict) else {}
+        rows.append({"source_id": sid, "start": r.get("start"), "title": r.get("title"), "code": err.get("code"),
+                     "message": err.get("message"), "at": r.get("at")})
+    return rows
 
 
 @app.command("sources")
@@ -54,7 +63,7 @@ def sources() -> None:
             rows.append({"name": name, "title": source.title, "builtin": registry.is_builtin(name),
                          "enabled": bool(conf.get("enabled")), "since": conf.get("since"),
                          "logged_in": logged_in, "remembered": remembered, "expires_at": expires_at,
-                         "last_run": conf.get("last_run"), "gave_up": _gave_up(ledger.get(name) or {})})
+                         "last_run": conf.get("last_run"), "gave_up": _gave_up(ledger.get(name))})
         return Result(rows)
 
     run("sync sources", {}, work)
