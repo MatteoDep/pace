@@ -9,7 +9,7 @@ from pace.commands.schema import build_schema
 
 runner = CliRunner()
 
-EXEMPT = {"schema", "auth login"}  # login is human-only; schema describes itself
+EXEMPT = {"schema", "auth login", "sync login"}  # login is human-only; schema describes itself
 
 
 def _walk(cmd: click.Command, prefix: str = "") -> set[str]:
@@ -81,7 +81,7 @@ def test_writes_and_dsl_in_schema() -> None:
     writes = {c["name"] for c in data["commands"] if c.get("write")}
     assert writes == {"workout push", "workout schedule", "workout delete", "log weight add", "log weight delete",
                       "log hydration", "log bp add", "log bp delete", "activity effort",
-                      "gear link", "gear unlink", "plan push", "plan unpush", "zones push", "requests apply"}
+                      "gear link", "gear unlink", "plan push", "plan unpush", "zones push", "requests apply", "sync run"}
     assert "requests apply --dry-run makes its validation reads" in data["writes"]["dry_run"]
     assert "requests-applied.jsonl" in data["writes"]["idempotency"]
     for c in data["commands"]:
