@@ -108,7 +108,7 @@ pace sync run [--source SOURCE] [--from DATE] [--to DATE] [--max-calls N] [--max
   It makes no network call.
 - `login`: human-only, like `pace auth login`: interactive prompts and plain text, not an envelope.
   The agent never runs it; it asks the athlete to run `cd <folder> && pace sync login mywhoosh --remember` in their own terminal.
-- `logout`: deletes the source's session and stored password; it keeps the source's device id, so the next login needs no new device approval.
+- `logout`: the source's `logout` deletes its session and stored password; MyWhoosh keeps its device id, so the next login needs no new device approval.
 - `enable`: a local write that records the source as enabled with `since` (default: 14 days before today).
   It works before the login; its output then carries `logged_in: false` and the login hint.
 - `disable`: stops automatic runs for the source and keeps its login.
@@ -140,7 +140,8 @@ A second run that finds it held fails with `internal` and "busy" in the message,
 
 The run works inside one budget for all sources: `pace.ratelimit.budget(--max-calls, --max-seconds)`, the mechanism of `pace export` and `pace requests apply`.
 Past it, Garmin calls answer `deferred` without being sent, and pace stops by itself and reports what is left, instead of being killed by its caller's timeout with no output.
-Source calls are not rate-limited, so the core also watches the clock for them: it passes the time left to `list` and `download` (`timeout_s`), sources cap their HTTP timeouts by it, and a ride starts only while time is left for it.
+Source calls are not rate-limited, so the core also watches the clock for them: it passes the time left to `list` and `download` (`timeout_s`), each call finishes or fails within it (all its HTTP requests together), and a ride starts only while time is left for it.
+A source failure when the budget's time is nearly spent counts as the budget running out, not as a source error.
 A default run must return before the 5-minute timeout `/dash` gives it.
 
 1. Per source, in order: the session (the source makes sure it has a usable login, MyWhoosh below), then the list of its activities in the window.
@@ -148,7 +149,8 @@ A default run must return before the 5-minute timeout `/dash` gives it.
 2. Drop the rides the ledger holds as `on_garmin`, as `uploaded` with a Garmin id, and as `failed` with 3 attempts (unless `--from` or `--to` was given: an explicit range retries them).
    An `uploaded` ride without a Garmin id (a pending upload) stays for the lookup in step 3 only; it is never uploaded again from that status.
 3. For the rides left from all sources, one Garmin `get_activities_by_date` over their dates plus one day on each side, bypassing the cache.
-   A Garmin activity whose time span overlaps the ride's span by at least half of the shorter of the two is the same ride.
+   A Garmin activity whose time span overlaps the ride's span by at least half of the longer of the two is the same ride, so a short recording that happens to fall inside a ride does not hide it.
+   `matched` shows the Garmin activity's name and type, so a dry run makes a wrong match visible.
    For a new ride the ledger records `on_garmin` with its id, and nothing is uploaded.
    This catches the manual imports, and a watch-recorded indoor ride of the same session.
    For a pending upload the ledger gets the id and its `rename` becomes `pending`; a pending upload still not found a day after it was sent becomes `failed` (attempts plus one), so a later run uploads it again.
@@ -157,11 +159,15 @@ A default run must return before the 5-minute timeout `/dash` gives it.
    Per ride: download, gunzip when gzipped, check the FIT header (`.FIT` at bytes 8 to 11) for FIT files, write to `tmp/<source>-<id>.<ext>`, upload, delete the temp file.
    - An activity id in the answer: ledger `uploaded` with that id, then the rename at once.
    - A duplicate answer (409 or Garmin's "Duplicate Activity"): look the ride up on Garmin by time again and record `on_garmin` (id null when not found).
-   - Accepted without an id (pending): ledger `uploaded` with `garmin_id: null`; a later run finds the id by time (step 3) and renames then.
+   - Accepted without an id (pending): ledger `uploaded` with `garmin_id: null`.
+     This is Garmin's usual answer (garth's documented upload answer has empty `successes`): Garmin processes the file after answering.
+     So after the uploads the run waits a few seconds and looks this run's pending rides up by time, at most twice and only while the budget allows, and renames the ones it finds; the rest are found by a later run (step 3).
    - A permanent refusal (Garmin `rejected` or another 4xx that is not 401, 409 or 429; a bad FIT header; an unsupported format): ledger `failed` with the error code and `attempts` plus one.
      At 3 attempts the ride is given up: later automatic runs skip it, and an explicit range retries it.
-   - A source failure (network, timeout, a 5xx, a 401 it cannot fix, the file not ready): that source stops for this run with status `error`; the ride and the source's rides not tried go to `remaining`, uncounted; the other sources go on.
-   - A Garmin failure that is not a refusal (`rate_limited`, `network`, a 5xx): the run stops, because every later upload would meet it (`rate_limited` and a Garmin that does not answer already stop the budget in `safe_call`); `stopped` names it, and the ride and the rides not tried go to `remaining`, uncounted.
+   - A source failure (network, timeout, a 5xx, a 401 it cannot fix, the file not ready, or any unexpected exception, reported by its class name only): that source stops for this run with status `error`; the ride and the source's rides not tried go to `remaining`, uncounted; the other sources go on.
+   - `rate_limited` or no answer from Garmin: the run stops, because every later upload would meet it (both already stop the budget in `safe_call`); `stopped` names it, and the ride and the rides not tried go to `remaining`, uncounted.
+   - A Garmin 5xx: the ride goes to `remaining`, uncounted, and the run goes on with the next ride, so one file Garmin cannot process never blocks the older rides; a second 5xx in a row stops the run (`stopped: "network"`).
+   - An unexpected error on the upload (`internal`): counted like a refusal, for the same reason.
    - The budget spent (a `deferred` answer, or too little time left to start a ride): the run stops with `stopped: "budget"`, and the rides not tried go to `remaining`.
    The ledger is saved after each ride, so a crash loses at most one record, and step 3 catches that ride on the next run.
 6. After any upload, drop the cached activity lists (the `get_activities_by_date` prefix, through `pace.writes.invalidate`), so `plan status` and the export see the new rides.
@@ -203,7 +209,8 @@ A source is a class with:
 - `session(store) -> SessionInfo`: `logged_in`, `remembered`, `expires_at`; no network.
 - `list(store, start, end, timeout_s) -> list[SourceActivity]`: `source_id`, `start` (aware UTC), `duration_s`, `title` (optional), `sport` (optional, informative).
 - `download(store, activity, timeout_s) -> SourceFile`: `data` (bytes) and `ext` (`"fit"`, `"gpx"` or `"tcx"`).
-- `timeout_s` is the run's time left: the source finishes or fails within it, and caps each HTTP timeout by it.
+- `logout(store) -> list[str]`: deletes the login files the source keeps (MyWhoosh: session and stored password) and returns their names.
+- `timeout_s` is the run's time left: the call (all its HTTP requests together) finishes or fails within it.
 - Errors are raised as `SourceError(status, message, hint)` with `status` one of the statuses above.
 
 `store` is the source's login dir helper: read and write JSON files 0600 inside `.pace/sync/<name>/`.
@@ -230,7 +237,8 @@ A built-in wins a name clash; a source that fails to load is logged (visible wit
   A row without `id`, `activityFileId` or a parseable `startDatetime` is skipped and counted in a `skipped` field of the source's output.
 - `download`: as in the findings; the S3 `GET` carries no Bearer header.
 - HTTP 401 on `list` or `download`: with a remembered password, one new login and one retry; without, `auth_required`.
-- Requests send a neutral `User-Agent` (`pace`), with timeouts of 30 s (API) and 60 s (file), each capped by `timeout_s`.
+- Requests send a neutral `User-Agent` (`pace`), with timeouts of 30 s (API) and 60 s (file), each capped by the time left of the call.
+  The file is read in chunks, up to 50 MB, and only from an `https` URL.
 
 ### Coach skill
 
@@ -260,7 +268,7 @@ A built-in wins a name clash; a source that fails to load is logged (visible wit
 
 All ids in tests and fixtures are synthetic.
 
-- Matching: exact start, a start a few minutes off, a watch-recorded indoor ride overlapping the source ride, an adjacent run that does not overlap enough.
+- Matching: exact start, a start a few minutes off, a watch-recorded indoor ride overlapping the source ride, an adjacent run that does not overlap enough, a short recording inside a ride.
 - Ledger: `uploaded` and `on_garmin` skipped; permanent refusals counted up to 3 attempts, transient failures not counted; an explicit range retries given-up rides.
 - Run flow with a fake source and a fake `safe_call`: success then rename, a refused rename, a deferred rename sent by the next run, duplicate, pending then id found on the next run, `--dry-run` with no download and no upload, lock busy, a source error next to a healthy source.
 - Budget: two sources uploaded newest first across both; the budget running out mid-run (`stopped: "budget"`, `remaining` listing the rides not tried, nothing counted); a Garmin `rate_limited` stopping the run while a source failure stops only its source; a slow source download cut by `timeout_s`.
@@ -280,13 +288,13 @@ All ids in tests and fixtures are synthetic.
 
 - Uploaded rides are renamed to the MyWhoosh workout title.
 - `enable` defaults `since` to 14 days before today; automatic runs look back at most 30 days.
-- Same ride: time spans overlapping by at least half of the shorter one.
+- Same ride: time spans overlapping by at least half of the longer one.
 - Logout keeps the device id; enable works before login.
 - The coach runs sync at every session start; a source login problem does not stop the session.
 - Login dirs carry their own `.gitignore`.
 - Only permanent refusals count toward a ride's 3 attempts; transient failures retry on the next run without counting.
   A given-up ride is retried only by an explicit range, and the coach raises it at session start.
 - `not_logged_in` is handled like `auth_required` in the coach and `/dash`.
-- A Garmin failure that is not a refusal stops the whole run (every source uploads to the same Garmin); a source failure stops only that source.
+- Garmin throttling or not answering stops the whole run (every source uploads to the same Garmin); a 5xx skips the ride and only a second one in a row stops the run; a source failure stops only that source.
 - A rename that was not sent (budget spent, throttle, no answer) is sent by the next run; a refused rename is not retried.
 - Built-in sources listed in code, third-party ones from the entry point.
