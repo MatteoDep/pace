@@ -10,6 +10,7 @@ allowed-tools:
   - Bash(pace diary set checkin.gear *)
   - Bash(pace diary set units *)
   - Bash(pace requests apply *)
+  - Bash(pace sync run *)
   - Bash(pace export *)
   - Bash(jq -c *)
   - Read
@@ -30,7 +31,7 @@ A request document goes into the list only when its `op` is `shoe.set`, `effort.
 
 ## Steps
 
-1. In parallel: `pace diary show --limit 1` (for `dashboard.url` and the settings `checkin.weight_days`, `checkin.gear` and `units`), and Read `../pace/dashboard.md`.
+1. In parallel: `pace diary show --limit 1` (for `dashboard.url` and the settings `checkin.weight_days`, `checkin.gear` and `units`), Read `../pace/dashboard.md`, and `pace sync run` with a 5-minute timeout (rides from other apps, uploaded to Garmin; nothing enabled is fine).
 2. In parallel, on the artifact at `dashboard.url`: ArtifactData list `data/requests/pending`, get `data/settings-pending`, list `datasets`, get `data/settings-current`; Artifact list with `scope: "assets"`.
 3. In parallel, and with nothing pending go on to step 4:
    - Requests per dashboard.md, Requests, with the list on stdin: `pace requests apply -` with a 5-minute timeout and a quoted heredoc (delimiter `PACE_REQ_JSON`) holding the list as one line of compact JSON.
@@ -50,11 +51,15 @@ A request document goes into the list only when its `op` is `shoe.set`, `effort.
 A pin conflict writes nothing and names one entry: drop it if it is the `settings-pending` delete (the page saved a newer press, which the next run applies) or a request delete (the next run deletes it as already applied), or re-read and re-pin it if it is a dataset or `settings-current` document, then send the batch again, up to 3 tries in all; after that, say in the reply which batch did not land.
 If the export fails, skip steps 5 and 6: the settings stay pending, and the next run applies the same values again and clears them.
 `auth_required` from the apply stops the run with no deletes; from the export, it skips steps 5 and 6.
-Either way the reply is "Garmin login expired: run `<command>` in a terminal", with `<command>` copied from the error's `hint` (`cd <folder> && pace auth login`, or plain `pace auth login` outside an athlete folder).
+`auth_required` from the sync gets the same reply and changes nothing else.
+In all three cases the reply is "Garmin login expired: run `<command>` in a terminal", with `<command>` copied from the error's `hint` (`cd <folder> && pace auth login`, or plain `pace auth login` outside an athlete folder).
 `internal` with "busy" in the message from the apply: leave the requests for the next run and still refresh.
+From the sync, a source with `auth_required` or `not_logged_in` adds "<Title> login needed: run `<hint>`" (the source's `hint`) to the reply.
+`internal` with "busy" from the sync and a source `in_use` say nothing; a source `error` is named once with its message.
 Any other error: name it once in the reply, with its message.
 
 ## Reply
 
 At most two lines: what was applied (a short phrase per request or setting), each refused request with its reason, the data time (`Generated` as local HH:MM), and each stale dataset with its error (per dashboard.md, Refresh, where `deferred` is not reported).
+Add "synced N rides from <Title>" when any were uploaded, "M left for the next run" when a source's `remaining` is not empty (naming `stopped` when it is a Garmin error code), and "N <Title> rides could not be synced, ask the coach" for `failed` rides with `gave_up` and `new`.
 With nothing pending and nothing stale: "Dashboard refreshed, data as of HH:MM."

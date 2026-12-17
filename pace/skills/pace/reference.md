@@ -75,6 +75,11 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | profile | `pace profile show` | none | Name, profile and unit system. |
 | profile | `pace profile settings` | none | Profile settings, including the unit system. |
 | requests | `pace requests apply` | none | (G) Apply the athlete's dashboard requests: shoe, RPE/feel, weigh-in (the press on the page is the yes). |
+| sync | `pace sync sources` | none | Which sync sources exist: enabled, `since`, logged in, token expiry, last run, rides given up (`gave_up`)? No network call. |
+| sync | `pace sync enable` | none | (L) Turn a source on from `--since` (default 14 days back); the athlete's yes for its uploads. Returns `hint` when not logged in. |
+| sync | `pace sync disable` | none | (L) Stop `pace sync run` for a source; its login and ledger stay. |
+| sync | `pace sync logout` | none | (L) Delete a source's session and stored password. |
+| sync | `pace sync run` | none | (G) Upload the rides Garmin lacks from the enabled sources, newest first, renamed to the source's title; runs without asking (the enabling was the yes). `--dry-run` previews. |
 | training | `pace training status` | date | Training status, load and VO2max. |
 | training | `pace training readiness` | date | Training readiness and its contributors. |
 | training | `pace training endurance` | date | Endurance score. |
@@ -104,6 +109,17 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | zones | `pace zones accept` | none | (L) Make a record current (all thresholds, or `--only lt1` or `lt2`). |
 | zones | `pace zones remove` | none | (L) Delete a record. |
 | zones | `pace zones push` | none | (G) Write the current zones (five floors; max HR only when higher than the watch's) to the watch's DEFAULT and RUNNING HR zones; `--dry-run` reads the watch zones live and shows `before`, `after` and the body. |
+
+`pace sync login SOURCE --remember` is the user's own step (interactive, never run by the agent); a source's `hint` holds the exact command.
+
+## Sync
+
+`pace sync run` returns `{stopped, sources}`; a source's problem stays in its entry and the envelope stays ok.
+A pace-level failure is an error envelope: `auth_required` (the Garmin login) or `internal` with "busy" (another run holds the lock: say nothing).
+Source `status`: `ok` (rides tried), `in_use` (the account is in use elsewhere: say nothing), `auth_required` and `not_logged_in` (ask for the `hint`), `error` (its `message`).
+Entry lists: `uploaded` (sent, with `title` and `garmin_id`), `matched` (already on Garmin), `failed` (`attempts`, `gave_up` after 3, `new` this run), `remaining` (not tried, newest first), `planned` (`--dry-run`).
+`stopped`: null, `"budget"` or a Garmin error code; it can be set although every ride was tried (a rename or a lookup was cut short), so name it only when `remaining` is not empty or it is a Garmin error code.
+A big backfill needs a larger budget (`--max-seconds 900`, `--max-calls`) and the user's go-ahead; `--from` may go before `since`.
 
 ## Workout DSL
 

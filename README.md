@@ -139,6 +139,28 @@ The diary, the plan and the zones records are local files under `$PACE_HOME` (th
 `pace chart` writes PNG charts (1200 x 675 px) to `$PACE_HOME/charts/` unless `--out` names a `.png` path; the envelope returns the path.
 Output contract: `docs/CONTRACT.md`.
 
+## Sync from other apps
+
+`pace sync` copies rides recorded in other apps to Garmin Connect.
+MyWhoosh is built in.
+Rides Garmin already has are recognized and skipped, and each uploaded ride gets the title the source app gave it.
+
+```bash
+cd ~/training
+pace sync login mywhoosh --remember
+pace sync enable mywhoosh
+```
+
+The login is your own step: an agent never runs it.
+MyWhoosh may send an email to approve the new device.
+With `--remember`, pace stores your MyWhoosh password in `.pace/sync/mywhoosh/`, readable only by you.
+Without it, you log in again when the 15-day token expires.
+
+The coach and `/dash` run the sync for you.
+`pace sync run --dry-run` shows what would be uploaded, and `pace sync disable mywhoosh` stops it.
+`pace sync sources` lists the sources and their state.
+Other apps can be added as plugins: see `docs/PLUGINS.md`.
+
 ## Claude Code skills
 
 The skills live in `pace/skills/` and ship in the wheel.
