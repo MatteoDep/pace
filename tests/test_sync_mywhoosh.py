@@ -292,22 +292,57 @@ def test_token_reuse_renewal_and_expiry(left, remembered, login_answer, expect):
         assert http.sent_to(LIST_URL)[0].headers["Authorization"] == f"Bearer {used}"
         assert saved(store, "session.json")["access_token"] == used
     assert len(http.sent_to(LOGIN_URL)) == (1 if login_answer else 0)
+    forgotten = login_answer in ("trust", "refused")  # a refusal forgets the password; in use keeps it
+    assert (store.read("credentials.json") is None) == (forgotten or not remembered)
 
 
 def test_a_failed_renewal_waits_for_the_next_run():
     store = logged_in(token=OLD, expires=NOW + timedelta(days=1))
-    http = FakeHTTP({LOGIN_URL: [trust()], LIST_URL: [page([])], DOWNLOAD_URL: [Resp(200, {"data": FILE_URL})],
+    http = FakeHTTP({LOGIN_URL: [in_use()], LIST_URL: [page([])], DOWNLOAD_URL: [Resp(200, {"data": FILE_URL})],
                      FILE_URL: [Resp(200, FIT)]})
     src = make(http)
     src.list(store, *WINDOW, 100)
     src.download(store, RIDE, 100)
-    assert len(http.sent_to(LOGIN_URL)) == 1  # one device approval email per run, not one per call
+    assert len(http.sent_to(LOGIN_URL)) == 1  # one login per run, not one per call
     assert http.sent_to(DOWNLOAD_URL)[0].headers["Authorization"] == f"Bearer {OLD}"
     http.queue(LOGIN_URL, ok_login())
     http.queue(LIST_URL, page([]))
     make(http).list(store, *WINDOW, 100)  # the next run: a new instance tries again
     assert len(http.sent_to(LOGIN_URL)) == 2
     assert http.sent_to(LIST_URL)[-1].headers["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_a_refused_remembered_login_is_forgotten():
+    # a wrong password on the login after expiry: auth_required with the hint, and nothing to retry next run
+    store = logged_in(token=OLD, expires=NOW - timedelta(days=1))
+    http = FakeHTTP({LOGIN_URL: [refused("Invalid credentials")]})
+    with pytest.raises(SourceError) as err:
+        make(http).list(store, *WINDOW, 100)
+    assert err.value.status == "auth_required" and err.value.hint == login_hint("mywhoosh")
+    assert "forgot" in err.value.message and PASSWORD not in err.value.message
+    assert store.read("credentials.json") is None and store.read("device.json") is not None
+    with pytest.raises(SourceError) as err:
+        make(http).list(store, *WINDOW, 100)  # the next run
+    assert err.value.status == "auth_required" and len(http.sent_to(LOGIN_URL)) == 1
+    # device trust on a renewal: the old token still serves this run, the password is forgotten
+    store = logged_in(token=OLD, expires=NOW + timedelta(days=1))
+    http = FakeHTTP({LOGIN_URL: [trust()], LIST_URL: [page([])]})
+    make(http).list(store, *WINDOW, 100)
+    assert http.sent_to(LIST_URL)[0].headers["Authorization"] == f"Bearer {OLD}"
+    assert store.read("credentials.json") is None
+    # device trust on the login after a 401
+    store = logged_in(token=OLD, expires=NOW + timedelta(days=10))
+    http = FakeHTTP({LIST_URL: [Resp(401, {})], LOGIN_URL: [trust()]})
+    with pytest.raises(SourceError) as err:
+        make(http).list(store, *WINDOW, 100)
+    assert err.value.status == "auth_required" and err.value.hint == login_hint("mywhoosh")
+    assert store.read("credentials.json") is None
+    # an answer that is no refusal (no `Success: false`) keeps the password
+    store = logged_in(token=OLD, expires=NOW - timedelta(days=1))
+    http = FakeHTTP({LOGIN_URL: [Resp(200, {"Message": "Maintenance"})]})
+    with pytest.raises(SourceError) as err:
+        make(http).list(store, *WINDOW, 100)
+    assert err.value.status == "auth_required" and store.read("credentials.json") is not None
 
 
 def test_a_token_without_expiry_is_used():
@@ -439,6 +474,7 @@ def test_errors_never_carry_urls_or_secrets():
     with pytest.raises(SourceError) as err:
         make(http).list(store, *WINDOW, 100)
     assert err.value.status == "error" and PASSWORD not in str(err.value) and TOKEN not in str(err.value)
+    assert store.read("credentials.json") is not None  # a transport failure forgets nothing
     said: list[str] = []
     http.queue(LOGIN_URL, requests.Timeout(f"Read timed out: Password={PASSWORD}"))
     with pytest.raises(SourceError) as err:

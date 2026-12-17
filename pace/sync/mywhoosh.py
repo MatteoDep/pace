@@ -306,17 +306,20 @@ class MyWhooshSource:
             self.say("The password is not kept: log in again when the login expires.")
 
     def _relogin(self, store: LoginStore, creds: tuple[str, str], deadline: float) -> dict:
-        """A new login with the remembered password, inside a run (no prompts)."""
+        """A new login with the remembered password, inside a run (no prompts). A refusal (a wrong password, any
+        `Success: false` but in use, or device trust) forgets the password, so later runs neither retry it (the
+        account could lock) nor trigger a device approval email each time."""
         answer = self._login_answer(*creds, self._device(store), deadline)
         kind = _login_kind(answer)
         if kind == "ok":
             return self._save_session(store, answer)
         if kind == "in_use":
             raise SourceError("in_use", _IN_USE_RUN)
-        if kind == "trust":
-            raise SourceError("auth_required", "MyWhoosh asks to approve this device again: log in.",
-                              login_hint(self.name))
-        raise SourceError("auth_required", f"MyWhoosh refused the remembered password: {_said(answer)}",
+        if kind == "trust" or answer.get("Success") is False:
+            store.delete("credentials.json")
+            raise SourceError("auth_required", f"MyWhoosh refused the remembered login ({_said(answer)}), "
+                              "so pace forgot the password: log in again.", login_hint(self.name))
+        raise SourceError("auth_required", f"MyWhoosh did not accept the remembered login ({_said(answer)}).",
                           login_hint(self.name))
 
     # list and download
