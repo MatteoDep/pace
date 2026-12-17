@@ -1,12 +1,18 @@
 """`pace sync run`: rides from the enabled sources into Garmin Connect (spec, Run steps).
 
 Per source, the session and the list of rides in its window; then the ledger drops the rides already
-handled, and one Garmin lookup matches the rest against what Garmin already holds. Everything runs
-inside one `pace.ratelimit.budget`, and source calls get the budget's time left.
+handled, and one Garmin lookup matches the rest against what Garmin already holds. Pending renames go
+out next, then the uploads, newest first, each renamed at once; uploads Garmin had not listed yet are
+looked up again after a short wait. Everything runs inside one `pace.ratelimit.budget`, and source
+calls get the budget's time left.
 """
 
 import asyncio
+import gzip
+import io
+import re
 import time
+import zlib
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
@@ -17,22 +23,101 @@ from typing import Any
 
 import pace.auth
 from pace import ratelimit
-from pace.api import safe_call
+from pace.api import ApiError, safe_call
 from pace.envelope import PaceError, log
 from pace.sync.match import MAX_SPAN_S, find_match
-from pace.sync.source import STATUSES, Listing, LoginStore, Source, SourceActivity, SourceError, login_hint
+from pace.sync.source import (EXTS, STATUSES, Listing, LoginStore, Source, SourceActivity, SourceError, SourceFile,
+                              login_hint)
 from pace.sync.state import (LOOKBACK_DAYS, MAX_ATTEMPTS, load_ledger, load_settings, run_lock, save_ledger,
                              tmp_dir, update_settings)
+from pace.writes import invalidate
 
 MAX_CALLS = 30
 MAX_SECONDS = 240
 RIDE_MIN_S = 20.0  # a ride starts only while this much of the budget's time is left
 SOURCE_MARGIN_S = 10.0  # a source call gets the time left minus this
 PENDING_GRACE = timedelta(days=1)  # a pending upload Garmin still does not list after this is failed
+RESOLVE_WAITS_S = (5.0, 10.0)  # waits before looking this run's pending uploads up again
+MAX_FILE_BYTES = 50 * 2**20
+#: Cached activity lists an upload makes stale; a rename adds `get_activity:<id>`.
+INVALIDATE = ("get_activities_by_date:", "activities:", "get_last_activity")
+#: Garmin refusing the call itself: a refused rename is not retried. Uploads also count `internal`.
+REFUSALS = ("rejected", "not_found", "endpoint_unavailable", "bad_args")
 
 _DAY = timedelta(days=1)
 _LOST = {"code": "not_found", "message": "Garmin did not list the upload a day after it was sent"}
 _NOT_LISTED = "Not listed: the run's time ran out."
+
+
+class BadFile(Exception):
+    """A file pace will not upload; its message says why (and never holds the file's content)."""
+
+
+def prepare_file(f: SourceFile) -> bytes:
+    """The bytes to upload: gunzipped when gzipped, otherwise as the source made them. Raises BadFile for
+    a type other than EXTS, broken gzip data, a file over MAX_FILE_BYTES or a FIT file without `.FIT`."""
+    if not isinstance(f, SourceFile) or f.ext not in EXTS:
+        raise BadFile("Unsupported file type: pace uploads FIT, GPX and TCX files.")
+    data = f.data
+    if not isinstance(data, bytes):
+        raise BadFile("The source gave no file data.")
+    if data[:2] == b"\x1f\x8b":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as z:
+                data = z.read(MAX_FILE_BYTES + 1)  # no further: a small archive may unpack to gigabytes
+        except (OSError, EOFError, zlib.error) as exc:
+            raise BadFile("Broken gzip data.") from exc
+    if len(data) > MAX_FILE_BYTES:
+        raise BadFile(f"File over {MAX_FILE_BYTES // 2**20} MB.")
+    if f.ext == "fit" and data[8:12] != b".FIT":
+        raise BadFile("Not a FIT file: no .FIT header.")
+    return data
+
+
+def _dicts(value: Any) -> list[dict]:
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def parse_upload(resp: Any) -> tuple[str, int | None, str | None]:
+    """Garmin's 2xx answer to an upload (garth raises on 4xx and 5xx): ("uploaded", id, None),
+    ("pending", None, None) while Garmin still processes the file (its usual answer, also for a body
+    without an import result), ("duplicate", id or None, None) or ("refused", None, message)."""
+    try:
+        body = resp.json()
+    except (AttributeError, TypeError, ValueError):  # not JSON
+        return "pending", None, None
+    result = body.get("detailedImportResult") if isinstance(body, dict) else None
+    if not isinstance(result, dict):
+        return "pending", None, None
+    for done in _dicts(result.get("successes")):
+        if type(done.get("internalId")) is int:
+            return "uploaded", done["internalId"], None
+    failures = _dicts(result.get("failures"))
+    messages: list[str] = []
+    for failure in failures:
+        texts = [m["content"] for m in _dicts(failure.get("messages")) if isinstance(m.get("content"), str)]
+        if any("duplicate" in t.lower() for t in texts):
+            found = failure.get("internalId")
+            return "duplicate", found if type(found) is int else None, None
+        messages += texts
+    if failures:
+        return "refused", None, "; ".join(messages) or "Garmin refused the file."
+    return "pending", None, None
+
+
+def _trouble(err: ApiError) -> str | None:
+    """The `stopped` code when every later Garmin call would fail too: the budget spent (`deferred`),
+    Garmin throttling, or no answer at all (both stop the budget in safe_call); else None."""
+    if err.code == "deferred":
+        return "budget"
+    if err.code == "rate_limited" or (err.code == "network" and err.http is None):
+        return err.code
+    return None
+
+
+def _temp_name(source: str, source_id: str, ext: str) -> str:
+    """`<source>-<id>.<ext>` with every character outside [A-Za-z0-9_-] replaced, so it stays in tmp/."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{source}-{source_id}") + f".{ext}"
 
 
 @dataclass(frozen=True)
@@ -134,17 +219,22 @@ _Rides = list[tuple[_Source, SourceActivity]]
 
 class _Run:
     def __init__(self, args: RunArgs, now: datetime, clock: Callable[[], float],
-                 ledger: dict[str, dict[str, dict]]) -> None:
+                 sleep: Callable[[float], Awaitable[None]], ledger: dict[str, dict[str, dict]]) -> None:
         self.args = args
         self.now = now
         self.tz = now.tzinfo
         self.today = now.date()
         self.at = _utc(now)
         self.clock = clock
+        self.sleep = sleep
         self.deadline = clock() + args.max_seconds
         self.ledger = ledger
         self.runs: list[_Source] = []
         self.stopped: str | None = None
+        self.waiting: list[tuple[SourceActivity, dict, dict]] = []  # this run's pending uploads: ledger, output
+        self.server_errors = 0  # upload answers in a row that were a 5xx
+        self.sent = False  # Garmin took an upload
+        self.renamed: list[int] = []  # ids of the activities renamed
 
     def left(self) -> float:
         return self.deadline - self.clock()
@@ -166,6 +256,23 @@ class _Run:
                "attempts": 0, "error": None, "at": self.at, **fields}
         self.ledger.setdefault(s.name, {})[ride.source_id] = rec
         return rec
+
+    def save(self) -> None:
+        save_ledger(self.ledger)
+
+    def on_garmin(self, s: _Source, ride: SourceActivity, garmin_id: int | None, row: dict | None) -> None:
+        """Record a ride Garmin already holds (earlier attempts kept). Never renamed: the athlete may have named it."""
+        self.record(s, ride, "on_garmin", garmin_id=garmin_id, attempts=_attempts(self.held(s, ride.source_id)))
+        row = row or {}
+        s.entry["matched"].append({**_ride(ride), "garmin_id": garmin_id, "garmin_name": row.get("activityName"),
+                                   "garmin_type": _type_key(row)})
+
+    def fail(self, s: _Source, ride: SourceActivity, code: str, message: str | None) -> None:
+        """A refusal, counted: ledger `failed` with attempts plus one; given up at MAX_ATTEMPTS."""
+        self.record(s, ride, "failed", attempts=_attempts(self.held(s, ride.source_id)) + 1,
+                    error={"code": code, "message": message})
+        s.counted.add(ride.source_id)
+        self.save()
 
     # step 1: sessions and lists
 
@@ -264,20 +371,22 @@ class _Run:
 
     # step 3: one Garmin lookup
 
-    async def lookup(self, rides: _Rides) -> list[dict] | None:
+    async def lookup(self, rides: list[SourceActivity], *, strict: bool = True) -> list[dict] | None:
         """Garmin's activities over the rides' local days plus one on each side, uncached; None when the
-        lookup failed and stopped the run. Raises PaceError(auth_required)."""
-        days = [self.day(ride.start) for _, ride in rides]
+        lookup failed. A failure stops the run when `strict` (step 3: nothing is uploaded unchecked), else
+        only when Garmin is in trouble. Raises PaceError(auth_required)."""
+        days = [self.day(ride.start) for ride in rides]
         ok, rows, err = await safe_call("get_activities_by_date", (min(days) - _DAY).isoformat(),
                                         (max(days) + _DAY).isoformat(), None)
         if not ok:
             assert err is not None
             if err.code == "auth_required":
                 raise PaceError.from_api(err)
-            self.stopped = "budget" if err.code == "deferred" else err.code
+            self.stopped = self.stopped or _trouble(err) or (err.code if strict else None)
             return None
         if not isinstance(rows, list):  # not "no activities": the rides may be on Garmin already
-            self.stopped = "internal"
+            if strict:
+                self.stopped = "internal"
             return None
         return [r for r in rows if isinstance(r, dict) and type(r.get("activityId")) is int]
 
@@ -300,13 +409,161 @@ class _Run:
             row = find_match(ride, rows)
             if row is None:
                 left.append((s, ride))
-                continue
-            # Never renamed: the athlete may have named it.
-            self.record(s, ride, "on_garmin", garmin_id=row["activityId"],
-                        attempts=_attempts(self.held(s, ride.source_id)))
-            s.entry["matched"].append({**_ride(ride), "garmin_id": row["activityId"],
-                                       "garmin_name": row.get("activityName"), "garmin_type": _type_key(row)})
+            else:
+                self.on_garmin(s, ride, row["activityId"], row)
         return left
+
+    # step 4: renames
+
+    async def rename(self, rec: dict) -> bool:
+        """Send a pending rename: `done`, `refused` on a 4xx (never retried), else still `pending` for a later
+        run, and Garmin trouble stops the run. True when the call went out. The caller saves the ledger before
+        (auth_required raises PaceError) and after."""
+        ok, _, err = await safe_call("set_activity_name", rec["garmin_id"], rec["title"])
+        if ok:
+            rec["rename"] = "done"
+            self.renamed.append(rec["garmin_id"])
+            return True
+        assert err is not None
+        if err.code == "auth_required":
+            raise PaceError.from_api(err)
+        if err.code in REFUSALS:
+            rec["rename"] = "refused"
+        self.stopped = self.stopped or _trouble(err)
+        return err.code != "deferred"
+
+    async def send_renames(self) -> None:
+        """The renames left pending by step 3 or an earlier run, in the ledger of this run's sources (inside
+        the window or not), newest first; each one sent is reported in `renamed`."""
+        todo = [(s, sid, rec) for s in self.runs for sid, rec in self.ledger.get(s.name, {}).items()
+                if isinstance(rec, dict) and rec.get("status") == "uploaded" and rec.get("rename") == "pending"
+                and type(rec.get("garmin_id")) is int and isinstance(rec.get("title"), str) and rec["title"]]
+        todo.sort(key=lambda t: str(t[2].get("start")), reverse=True)
+        for s, sid, rec in todo:
+            if self.stopped:
+                return
+            sent = await self.rename(rec)
+            self.save()
+            if sent:
+                s.entry["renamed"].append({"source_id": sid, "start": rec.get("start"), "title": rec["title"],
+                                           "garmin_id": rec["garmin_id"], "rename": rec["rename"]})
+
+    # step 5: uploads
+
+    async def upload_all(self, new: _Rides) -> None:
+        """Each ride newest first, while the budget lasts and its source works; the rest go to `remaining`."""
+        for s, ride in new:
+            settled = False
+            if not self.stopped and s.entry["status"] == "ok":
+                if self.left() < RIDE_MIN_S:
+                    self.stopped = "budget"
+                else:
+                    settled = await self.upload(s, ride)
+            if not settled:
+                s.entry["remaining"].append(_ride(ride))
+
+    async def upload(self, s: _Source, ride: SourceActivity) -> bool:
+        """Download one ride and upload it. True when the ledger holds the outcome; False when the ride goes to
+        `remaining`, uncounted (a source failure, a 5xx, Garmin trouble). Raises PaceError(auth_required)."""
+        assert s.source is not None  # a source not installed lists no ride
+        try:
+            file = await asyncio.to_thread(s.source.download, s.store, ride, self.left() - SOURCE_MARGIN_S)
+        except Exception as exc:  # noqa: BLE001 -- the source stops for this run, the others go on
+            self.source_failed(s, exc)
+            return False
+        try:
+            data = prepare_file(file)
+        except BadFile as exc:
+            self.fail(s, ride, "bad_file", str(exc))
+            return True
+        path = tmp_dir() / _temp_name(s.name, ride.source_id, file.ext)
+        try:
+            path.write_bytes(data)
+            ok, resp, err = await safe_call("upload_activity", str(path))
+        finally:
+            path.unlink(missing_ok=True)
+        server = err is not None and err.code == "network" and err.http is not None  # a 5xx (or 408)
+        self.server_errors = self.server_errors + 1 if server else 0
+        if ok:
+            kind, garmin_id, message = parse_upload(resp)
+        else:
+            assert err is not None
+            if err.code == "auth_required":
+                raise PaceError.from_api(err)
+            if err.code == "rejected" and err.http == 409:
+                kind, garmin_id, message = "duplicate", None, None
+            elif err.code in REFUSALS or err.code == "internal":
+                self.fail(s, ride, err.code, err.message)
+                return True
+            else:  # a 5xx is one file Garmin cannot take now; a second in a row means Garmin is in trouble
+                if not server or self.server_errors >= 2:
+                    self.stopped = self.stopped or _trouble(err) or err.code
+                return False
+        if kind == "refused":
+            self.fail(s, ride, "rejected", message)
+        elif kind == "duplicate":
+            await self.duplicate(s, ride, garmin_id)
+        else:
+            await self.uploaded(s, ride, garmin_id)
+        return True
+
+    async def duplicate(self, s: _Source, ride: SourceActivity, garmin_id: int | None) -> None:
+        """Garmin already holds the ride: `on_garmin`, with its id looked up by time when the answer had none
+        (null when not found)."""
+        row = None
+        if garmin_id is None:
+            rows = await self.lookup([ride], strict=False)
+            row = find_match(ride, rows) if rows else None
+            garmin_id = row["activityId"] if row else None
+        self.on_garmin(s, ride, garmin_id, row)
+        self.save()
+
+    async def uploaded(self, s: _Source, ride: SourceActivity, garmin_id: int | None) -> None:
+        """Garmin took the file: ledger `uploaded`, renamed at once when the source gave a title. Without an
+        id (Garmin still processing the file) the resolve step, or step 3 of a later run, looks it up."""
+        self.sent = True
+        rec = self.record(s, ride, "uploaded", garmin_id=garmin_id, rename="pending" if ride.title else None,
+                          attempts=_attempts(self.held(s, ride.source_id)))
+        self.save()
+        out = {**_ride(ride), "garmin_id": garmin_id, "rename": rec["rename"]}
+        s.entry["uploaded"].append(out)
+        if garmin_id is None:
+            self.waiting.append((ride, rec, out))
+        else:
+            await self.rename_new(rec, out)
+
+    async def rename_new(self, rec: dict, out: dict) -> None:
+        """Rename a ride uploaded in this run, now that it has its id; its `uploaded` entry follows."""
+        if rec["rename"] == "pending" and not self.stopped:
+            await self.rename(rec)
+            self.save()
+        out.update(garmin_id=rec["garmin_id"], rename=rec["rename"])
+
+    async def resolve(self) -> None:
+        """This run's pending uploads: wait, look them up by time, record and rename the ones Garmin lists; once
+        per RESOLVE_WAITS_S, only while the budget allows. Step 3 of a later run finds the rest."""
+        for delay in RESOLVE_WAITS_S:
+            if not self.waiting or self.stopped or self.left() - delay < RIDE_MIN_S:
+                return
+            await self.sleep(delay)
+            rows = await self.lookup([ride for ride, _, _ in self.waiting], strict=False)
+            if rows is None:
+                continue
+            still = []
+            for ride, rec, out in self.waiting:
+                row = find_match(ride, rows)
+                if row is None:
+                    still.append((ride, rec, out))
+                    continue
+                rec["garmin_id"] = row["activityId"]
+                self.save()
+                await self.rename_new(rec, out)
+            self.waiting = still
+
+    def drop_cache(self) -> None:
+        """Step 6: after an upload or a rename, drop the cached activity lists and the renamed activities."""
+        if self.sent or self.renamed:
+            invalidate(INVALIDATE + tuple(f"get_activity:{i}" for i in self.renamed))
 
     # output
 
@@ -350,15 +607,19 @@ class _Run:
             await self.list_rides(self.add(name, sources.get(name), settings[name]))
         new, pending = self.sort()
         if (new or pending) and not self.stopped:
-            rows = await self.lookup(new + pending)
+            rows = await self.lookup([ride for _, ride in new + pending])
             if rows is not None:
                 new = self.match(new, pending, rows)
                 if not self.args.dry_run:
-                    save_ledger(self.ledger)
-        # Step 5, the upload decision: a dry run plans the rides left; no upload is tried yet, so they remain.
-        target = "planned" if self.args.dry_run and not self.stopped else "remaining"
-        for s, ride in new:
-            s.entry[target].append(_ride(ride))
+                    self.save()
+        if self.args.dry_run:  # the rides left are what a real run would upload
+            for s, ride in new:
+                s.entry["remaining" if self.stopped else "planned"].append(_ride(ride))
+            return
+        if not self.stopped:
+            await self.send_renames()
+        await self.upload_all(new)
+        await self.resolve()
 
 
 async def run_sync(args: RunArgs, sources: dict[str, Source], *, now: datetime,
@@ -381,10 +642,11 @@ async def run_sync(args: RunArgs, sources: dict[str, Source], *, now: datetime,
             _empty(tmp_dir())  # a killed run leaves its file
         ledger = load_ledger()
         with ratelimit.budget(args.max_calls, args.max_seconds):
-            run = _Run(args, now, clock, ledger)
+            run = _Run(args, now, clock, sleep, ledger)
             try:
                 await run.go(sources, settings, names)
-            finally:
+            finally:  # also after auth_required: what was uploaded is on Garmin
                 if not args.dry_run:
+                    run.drop_cache()
                     run.last_run()
     return run.result()

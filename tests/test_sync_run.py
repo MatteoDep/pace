@@ -1,8 +1,10 @@
 """`pace sync run` core: sources, window, ledger, the Garmin lookup and matching, the budget and the lock."""
 
 import asyncio
+import gzip
 import time
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -11,12 +13,14 @@ import pytest
 from pace.api import ApiError
 from pace.envelope import PaceError
 from pace.sync import state
-from pace.sync.run import RunArgs, run_sync
+from pace.sync.run import INVALIDATE, BadFile, RunArgs, parse_upload, prepare_file, run_sync
 from pace.sync.source import Listing, SessionInfo, SourceActivity, SourceError, SourceFile, login_hint
 from pace.sync.state import load_ledger, load_settings, run_lock, save_ledger, tmp_dir, update_settings
 
 NOW = datetime(2026, 12, 16, 9, 0, tzinfo=ZoneInfo("Europe/Rome"))
 FIT = bytes(8) + b".FIT" + bytes(4)
+UPLOADED = {"detailedImportResult": {"successes": [{"internalId": 1000000001}], "failures": []}}
+PENDING = {"detailedImportResult": {"successes": [], "failures": []}}
 
 
 @pytest.fixture(autouse=True)
@@ -32,7 +36,8 @@ class FakeSource:
 
     def __init__(self, name: str, rides: list[SourceActivity], *, session: SessionInfo = SessionInfo(True, True, None),
                  list_error: Exception | None = None, download_errors: dict[str, Exception] | None = None,
-                 files: dict[str, SourceFile] | None = None, on_list: Any = None, skipped: int = 0) -> None:
+                 files: dict[str, SourceFile] | None = None, on_list: Any = None, on_download: Any = None,
+                 skipped: int = 0) -> None:
         self.name = name
         self.title = name.upper()
         self.rides = list(rides)
@@ -41,6 +46,7 @@ class FakeSource:
         self.download_errors = download_errors or {}
         self.files = files or {}
         self.on_list = on_list
+        self.on_download = on_download
         self.skipped = skipped
         self.calls: list[tuple[str, tuple]] = []
 
@@ -60,6 +66,8 @@ class FakeSource:
 
     def download(self, store, activity, timeout_s) -> SourceFile:
         self.calls.append(("download", (store, activity, timeout_s)))
+        if self.on_download:
+            self.on_download()
         if activity.source_id in self.download_errors:
             raise self.download_errors[activity.source_id]
         return self.files.get(activity.source_id, SourceFile(FIT, "fit"))
@@ -68,12 +76,26 @@ class FakeSource:
         return []
 
 
+class Resp:
+    """A `requests.Response` stand-in: `json()` returns `body`, or raises it when it is an exception."""
+
+    def __init__(self, status_code: int, body: Any) -> None:
+        self.status_code = status_code
+        self.body = body
+
+    def json(self) -> Any:
+        if isinstance(self.body, Exception):
+            raise self.body
+        return self.body
+
+
 class Fake:
     """Garmin safe_call stand-in: answers per method (a value, an ApiError, or a callable of the call's args)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple, dict]] = []
-        self.answers: dict[str, Any] = {"get_activities_by_date": []}
+        self.answers: dict[str, Any] = {"get_activities_by_date": [], "upload_activity": Resp(201, UPLOADED),
+                                        "set_activity_name": {}}
 
     async def __call__(self, name: str, /, *args: Any, **kwargs: Any):
         self.calls.append((name, args, kwargs))
@@ -93,6 +115,14 @@ def fake(monkeypatch) -> Fake:
     f = Fake()
     monkeypatch.setattr("pace.sync.run.safe_call", f)
     return f
+
+
+@pytest.fixture
+def invalidated(monkeypatch) -> list[str]:
+    """The cache prefixes the run drops."""
+    seen: list[str] = []
+    monkeypatch.setattr("pace.sync.run.invalidate", lambda prefixes: seen.extend(prefixes))
+    return seen
 
 
 class Sleeper:
@@ -367,3 +397,377 @@ def test_nothing_new_makes_no_garmin_call(fake):
     seed("a", {"r1": rec("on_garmin", "2026-12-15T16:00:00", garmin_id=1000000001)})
     go(src)
     assert fake.calls == []
+
+
+# --- files and Garmin's upload answer -------------------------------------------------------------
+
+def test_prepare_file():
+    assert prepare_file(SourceFile(gzip.compress(FIT), "fit")) == FIT
+    assert prepare_file(SourceFile(b"<gpx/>", "gpx")) == b"<gpx/>"
+    assert prepare_file(SourceFile(gzip.compress(b"<gpx/>"), "gpx")) == b"<gpx/>"
+    text: Any = "<gpx/>"  # a third-party source may hand over a str
+    for bad in (SourceFile(b"not a fit file", "fit"), SourceFile(FIT, "zip"), SourceFile(FIT, "FIT"),
+                SourceFile(b"\x1f\x8b" + b"not gzip at all", "fit"), SourceFile(text, "gpx")):
+        with pytest.raises(BadFile):
+            prepare_file(bad)
+
+
+def test_prepare_file_stops_at_the_size_cap(monkeypatch):
+    monkeypatch.setattr("pace.sync.run.MAX_FILE_BYTES", len(FIT) + 10)
+    assert prepare_file(SourceFile(gzip.compress(FIT + bytes(10)), "fit")) == FIT + bytes(10)
+    for data in (gzip.compress(FIT + bytes(11)), FIT + bytes(11)):
+        with pytest.raises(BadFile):
+            prepare_file(SourceFile(data, "fit"))
+
+
+def test_parse_upload():
+    ok = {"detailedImportResult": {"successes": [{"internalId": 1000000001}], "failures": []}}
+    dup = {"detailedImportResult": {"successes": [], "failures": [
+        {"internalId": 1000000003, "messages": [{"code": 202, "content": "Duplicate Activity."}]}]}}
+    bad = {"detailedImportResult": {"successes": [], "failures": [
+        {"messages": [{"code": 400, "content": "File contains no data."}]}]}}
+    assert parse_upload(Resp(201, ok)) == ("uploaded", 1000000001, None)
+    assert parse_upload(Resp(202, {"detailedImportResult": {"successes": [], "failures": []}})) == ("pending", None, None)
+    assert parse_upload(Resp(202, dup)) == ("duplicate", 1000000003, None)
+    assert parse_upload(Resp(202, bad)) == ("refused", None, "File contains no data.")
+    assert parse_upload(Resp(202, ValueError("no json"))) == ("pending", None, None)
+    for body in ({}, {"detailedImportResult": None}, ["x"], None):  # no import result: Garmin is still on it
+        assert parse_upload(Resp(202, body)) == ("pending", None, None)
+    nameless = {"detailedImportResult": {"successes": [], "failures": [
+        {"messages": [{"content": "Duplicate Activity."}]}]}}
+    assert parse_upload(Resp(202, nameless)) == ("duplicate", None, None)
+    two = {"detailedImportResult": {"successes": [], "failures": [{"messages": [{"content": "A."}, {"content": "B."}]}]}}
+    assert parse_upload(Resp(202, two)) == ("refused", None, "A.; B.")
+
+
+# --- uploads --------------------------------------------------------------------------------------
+
+def test_upload_then_rename_at_once(fake, invalidated):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00", title="MyWhoosh - Zone 2")],
+                     files={"r1": SourceFile(gzip.compress(FIT), "fit")})
+    sent: list[bytes] = []
+    fake.answers["upload_activity"] = lambda path: (sent.append(Path(path).read_bytes()), Resp(201, UPLOADED))[1]
+    data = go(src)
+    assert fake.methods() == ["get_activities_by_date", "upload_activity", "set_activity_name"]
+    assert fake.calls[2][1] == (1000000001, "MyWhoosh - Zone 2")
+    assert sent == [FIT]  # gunzipped, otherwise as the source made it
+    rec_ = load_ledger()["a"]["r1"]
+    assert (rec_["status"], rec_["garmin_id"], rec_["rename"]) == ("uploaded", 1000000001, "done")
+    assert data["sources"][0]["uploaded"] == [{"source_id": "r1", "start": "2026-12-15T16:00:00Z",
+                                               "title": "MyWhoosh - Zone 2", "garmin_id": 1000000001, "rename": "done"}]
+    assert [p.name for p in tmp_dir().iterdir()] == [".gitignore"]
+    assert set(INVALIDATE) <= set(invalidated) and "get_activity:1000000001" in invalidated
+
+
+def test_untitled_ride_is_not_renamed(fake):
+    enable("a", "2026-12-01")
+    go(FakeSource("a", [ride("r1", "2026-12-15T16:00:00", title=None)]))
+    assert "set_activity_name" not in fake.methods() and load_ledger()["a"]["r1"]["rename"] is None
+
+
+def test_newest_first_across_sources(fake):
+    enable("a", "2026-12-01")
+    enable("b", "2026-12-01")
+    a = FakeSource("a", [ride("a14", "2026-12-14T16:00:00"), ride("a16", "2026-12-16T07:00:00")])
+    b = FakeSource("b", [ride("b15", "2026-12-15T16:00:00")])
+    go(a, b)
+    assert [Path(c[1][0]).name for c in fake.calls if c[0] == "upload_activity"] == [
+        "a-a16.fit", "b-b15.fit", "a-a14.fit"]
+
+
+def test_temp_name_stays_in_tmp(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("../x/y", "2026-12-15T16:00:00")])
+    go(src)
+    path = Path(next(c[1][0] for c in fake.calls if c[0] == "upload_activity"))
+    assert path.parent == tmp_dir() and path.name == "a-___x_y.fit"
+    assert load_ledger()["a"]["../x/y"]["status"] == "uploaded"
+
+
+def test_duplicate_is_on_garmin(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = ApiError("rejected", "Duplicate Activity", 409)
+    lookups = iter([[], [row(1000000002, "2026-12-15 16:00:00")]])
+    fake.answers["get_activities_by_date"] = lambda *_: next(lookups)
+    data = go(src)
+    rec_ = load_ledger()["a"]["r1"]
+    assert (rec_["status"], rec_["garmin_id"]) == ("on_garmin", 1000000002)
+    assert "set_activity_name" not in fake.methods()
+    assert fake.calls[2][1] == ("2026-12-14", "2026-12-16", None)
+    entry = data["sources"][0]
+    assert entry["uploaded"] == [] and [(m["source_id"], m["garmin_id"]) for m in entry["matched"]] == [
+        ("r1", 1000000002)]
+
+
+def test_duplicate_not_found_is_on_garmin_without_id(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = lambda path: (
+        ApiError("rejected", "Duplicate Activity", 409) if Path(path).name == "a-r2.fit" else Resp(201, UPLOADED))
+    lookups = iter([[], ApiError("network", "Server error (503)", 503)])
+    fake.answers["get_activities_by_date"] = lambda *_: next(lookups)
+    data = go(src)  # the lookup after the duplicate fails: the ride is on Garmin all the same, the run goes on
+    led = load_ledger()["a"]
+    assert (led["r2"]["status"], led["r2"]["garmin_id"]) == ("on_garmin", None)
+    assert led["r1"]["status"] == "uploaded" and data["stopped"] is None
+
+
+def test_duplicate_answer_with_its_id_needs_no_lookup(fake):
+    enable("a", "2026-12-01")
+    dup = {"detailedImportResult": {"successes": [], "failures": [
+        {"internalId": 1000000003, "messages": [{"code": 202, "content": "Duplicate Activity."}]}]}}
+    fake.answers["upload_activity"] = Resp(202, dup)
+    go(FakeSource("a", [ride("r1", "2026-12-15T16:00:00")]))
+    assert fake.methods() == ["get_activities_by_date", "upload_activity"]
+    rec_ = load_ledger()["a"]["r1"]
+    assert (rec_["status"], rec_["garmin_id"], rec_["rename"]) == ("on_garmin", 1000000003, None)
+
+
+def test_pending_upload_resolved_in_the_same_run(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = Resp(202, PENDING)
+    lookups = iter([[], [], [row(1000000001, "2026-12-15 16:00:00")]])
+    fake.answers["get_activities_by_date"] = lambda *_: next(lookups)
+    recorder = Sleeper()
+    data = go(src, sleep=recorder)
+    assert recorder.delays == [5.0, 10.0]
+    assert fake.methods() == ["get_activities_by_date", "upload_activity", "get_activities_by_date",
+                              "get_activities_by_date", "set_activity_name"]
+    uploaded = data["sources"][0]["uploaded"][0]
+    assert (uploaded["garmin_id"], uploaded["rename"]) == (1000000001, "done")
+    rec_ = load_ledger()["a"]["r1"]
+    assert (rec_["garmin_id"], rec_["rename"]) == (1000000001, "done")
+
+
+def test_pending_upload_left_for_a_later_run(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = Resp(202, PENDING)
+    data = go(src)  # Garmin never lists it in this run
+    rec_ = load_ledger()["a"]["r1"]
+    assert (rec_["status"], rec_["garmin_id"], rec_["rename"]) == ("uploaded", None, "pending")
+    assert "set_activity_name" not in fake.methods() and fake.methods().count("get_activities_by_date") == 3
+    assert data["sources"][0]["uploaded"][0]["garmin_id"] is None and data["stopped"] is None
+
+
+def test_resolve_waits_only_while_time_is_left(fake):
+    enable("a", "2026-12-01")
+    t = [0.0]
+
+    async def sleep(delay: float) -> None:
+        t[0] += delay
+
+    fake.answers["upload_activity"] = Resp(202, PENDING)
+    go(FakeSource("a", [ride("r1", "2026-12-15T16:00:00")]), clock=lambda: t[0], sleep=sleep, max_seconds=30)
+    assert t[0] == 5.0  # 25 s left after the first wait: the second (10 s) would leave under 20
+    assert fake.methods() == ["get_activities_by_date", "upload_activity", "get_activities_by_date"]
+
+
+def test_refusals_count_then_give_up(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = ApiError("rejected", "Garmin rejected the request (400): bad", 400)
+    for attempt in (1, 2, 3):
+        failed = go(src)["sources"][0]["failed"][0]
+        assert (failed["attempts"], failed["new"], failed["gave_up"]) == (attempt, True, attempt == 3)
+        assert (failed["code"], failed["message"]) == ("rejected", "Garmin rejected the request (400): bad")
+    src.calls.clear()
+    failed = go(src)["sources"][0]["failed"][0]
+    assert (failed["new"], failed["gave_up"]) == (False, True)
+    assert not any(c[0] == "download" for c in src.calls)
+    go(src, from_=date(2026, 12, 1), to=date(2026, 12, 16))  # an explicit range tries again
+    assert load_ledger()["a"]["r1"]["attempts"] == 4
+
+
+def test_refused_upload_answer_is_counted(fake):
+    enable("a", "2026-12-01")
+    fake.answers["upload_activity"] = Resp(202, {"detailedImportResult": {"successes": [], "failures": [
+        {"messages": [{"code": 400, "content": "File contains no data."}]}]}})
+    failed = go(FakeSource("a", [ride("r1", "2026-12-15T16:00:00")]))["sources"][0]["failed"]
+    assert [(f["code"], f["message"], f["attempts"]) for f in failed] == [("rejected", "File contains no data.", 1)]
+
+
+def test_bad_file_is_a_refusal(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")], files={"r1": SourceFile(b"junk", "fit")})
+    assert go(src)["sources"][0]["failed"][0]["code"] == "bad_file"
+    assert "upload_activity" not in fake.methods()
+
+
+def test_source_failure_stops_only_that_source(fake):
+    for name in ("a", "b", "c"):
+        enable(name, "2026-12-01")
+    src_a = FakeSource("a", [ride("a1", "2026-12-14T16:00:00"), ride("a2", "2026-12-15T16:00:00")],
+                       download_errors={"a2": SourceError("error", "MyWhoosh did not answer")})
+    src_b = FakeSource("b", [ride("b1", "2026-12-13T16:00:00")])
+    src_c = FakeSource("c", [ride("c1", "2026-12-12T16:00:00")],
+                       download_errors={"c1": KeyError("https://x?X-Amz-Signature=SECRET")})
+    a, b, c = go(src_a, src_b, src_c)["sources"]
+    assert a["status"] == "error" and a["message"] == "MyWhoosh did not answer"
+    assert ids(a["remaining"]) == ["a2", "a1"] and a["failed"] == []
+    assert [c_[1][1].source_id for c_ in src_a.calls if c_[0] == "download"] == ["a2"]
+    assert len(b["uploaded"]) == 1
+    assert c["status"] == "error" and "KeyError" in c["message"] and "SECRET" not in c["message"]
+    assert "c1" not in load_ledger().get("c", {})
+
+
+@pytest.mark.parametrize("err,stopped", [(ApiError("rate_limited", "429", 429), "rate_limited"),
+                                         (ApiError("network", "Connection issue: x"), "network"),
+                                         (ApiError("deferred", "Not sent: time budget spent"), "budget")])
+def test_garmin_trouble_stops_the_run(fake, err, stopped):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = err
+    data = go(src)
+    assert data["stopped"] == stopped and ids(data["sources"][0]["remaining"]) == ["r2", "r1"]
+    assert fake.methods().count("upload_activity") == 1
+    assert all(r["status"] != "failed" for r in load_ledger().get("a", {}).values())
+
+
+def test_one_server_error_skips_the_ride_two_stop_the_run(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-13T16:00:00"), ride("r2", "2026-12-14T16:00:00"),
+                           ride("r3", "2026-12-15T16:00:00")])
+    server = ApiError("network", "Server error (503)", 503)
+    fake.answers["upload_activity"] = lambda path: Resp(201, UPLOADED) if Path(path).name == "a-r2.fit" else server
+    data = go(src)
+    assert data["stopped"] is None and ids(data["sources"][0]["remaining"]) == ["r3", "r1"]
+    assert ids(data["sources"][0]["uploaded"]) == ["r2"] and data["sources"][0]["failed"] == []
+    fake.answers["upload_activity"] = server  # next run: r3 is skipped, then r1 fails too and stops the run
+    data = go(src)
+    assert data["stopped"] == "network" and ids(data["sources"][0]["remaining"]) == ["r3", "r1"]
+    assert set(load_ledger()["a"]) == {"r2"}
+
+
+def test_internal_upload_error_is_counted(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = ApiError("internal", "Unexpected error: bad format")
+    data = go(src)  # both are tried and counted
+    assert data["stopped"] is None and [f["attempts"] for f in data["sources"][0]["failed"]] == [1, 1]
+    assert {f["code"] for f in data["sources"][0]["failed"]} == {"internal"}
+
+
+def test_source_failure_near_the_deadline_is_the_budget(fake):
+    enable("a", "2026-12-01")
+    t = [0.0]
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")],
+                     download_errors={"r1": SourceError("error", "MyWhoosh did not answer")},
+                     on_download=lambda: t.__setitem__(0, 235.0))
+    data = go(src, clock=lambda: t[0])
+    assert data["stopped"] == "budget" and data["sources"][0]["status"] == "ok"
+    assert ids(data["sources"][0]["remaining"]) == ["r1"] and data["sources"][0]["message"] is None
+
+
+def test_too_little_time_starts_no_ride(fake):
+    enable("a", "2026-12-01")
+    t = [0.0]
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")], on_list=lambda: t.__setitem__(0, 225.0))
+    data = go(src, clock=lambda: t[0])  # 15 s of 240 left once the list is back
+    assert data["stopped"] == "budget" and not any(c[0] == "download" for c in src.calls)
+    assert len(data["sources"][0]["remaining"]) == 1
+
+
+def test_source_gets_the_time_left(fake):
+    enable("a", "2026-12-01")
+    t = [0.0]
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")], on_list=lambda: t.__setitem__(0, 30.0))
+    go(src, clock=lambda: t[0], max_seconds=60)
+    # timeout_s is the last argument of list and download: the time left minus 10 s
+    assert [(c[0], c[1][-1]) for c in src.calls] == [("list", 50.0), ("download", 20.0)]
+
+
+# --- renames --------------------------------------------------------------------------------------
+
+def test_rename_outcomes(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
+    fake.answers["set_activity_name"] = ApiError("rejected", "bad title", 400)
+    assert go(src)["sources"][0]["uploaded"][0]["rename"] == "refused"
+    assert load_ledger()["a"]["r1"]["rename"] == "refused"
+    # a new ride r2 whose rename is deferred: pending, and the run stops
+    src.rides.append(ride("r2", "2026-12-16T07:00:00"))
+    fake.answers["set_activity_name"] = ApiError("deferred", "Not sent: time budget spent")
+    assert go(src)["stopped"] == "budget" and load_ledger()["a"]["r2"]["rename"] == "pending"
+    # the next run has nothing to look up or upload: it only sends the pending rename
+    fake.answers["set_activity_name"] = {}
+    fake.calls.clear()
+    data = go(src)
+    assert fake.methods() == ["set_activity_name"]
+    assert load_ledger()["a"]["r2"]["rename"] == "done" and data["sources"][0]["renamed"][0]["source_id"] == "r2"
+    assert load_ledger()["a"]["r1"]["rename"] == "refused"   # never retried
+
+
+def test_found_pending_upload_is_renamed_in_the_same_run(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("p1", "2026-12-15T16:00:00")])
+    seed("a", {"p1": rec("uploaded", "2026-12-15T16:00:00", rename="pending")})
+    fake.answers["get_activities_by_date"] = [row(1000000001, "2026-12-15 16:00:00")]
+    data = go(src)
+    assert fake.methods() == ["get_activities_by_date", "set_activity_name"]
+    assert load_ledger()["a"]["p1"]["rename"] == "done"
+    assert data["sources"][0]["renamed"] == [{"source_id": "p1", "start": "2026-12-15T16:00:00Z", "title": "T",
+                                              "garmin_id": 1000000001, "rename": "done"}]
+
+
+def test_pending_renames_outside_the_window_are_sent(fake, invalidated):
+    enable("a", "2026-12-01")
+    seed("a", {"old": rec("uploaded", "2026-10-01T16:00:00", garmin_id=1000000004, rename="pending"),
+               "nameless": rec("uploaded", "2026-10-02T16:00:00", garmin_id=1000000005, rename="pending", title=None),
+               "lost": rec("uploaded", "2026-10-03T16:00:00", rename="pending")})
+    data = go(FakeSource("a", []))
+    assert [(c[0], c[1]) for c in fake.calls] == [("set_activity_name", (1000000004, "T"))]
+    assert ids(data["sources"][0]["renamed"]) == ["old"] and "get_activity:1000000004" in invalidated
+    seed("a", {"old": rec("uploaded", "2026-10-01T16:00:00", garmin_id=1000000004, rename="pending")})
+    fake.answers["set_activity_name"] = ApiError("deferred", "Not sent: time budget spent")
+    data = go(FakeSource("a", []))  # not sent: not reported, still pending
+    assert data["stopped"] == "budget" and data["sources"][0]["renamed"] == []
+    assert load_ledger()["a"]["old"]["rename"] == "pending"
+
+
+def test_rename_server_error_keeps_going(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    fake.answers["set_activity_name"] = ApiError("network", "Server error (503)", 503)
+    data = go(src)
+    assert data["stopped"] is None and len(data["sources"][0]["uploaded"]) == 2
+    assert {r["rename"] for r in load_ledger()["a"].values()} == {"pending"}
+
+
+def test_auth_required_mid_run_keeps_earlier_rides(fake, invalidated):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = lambda path: (
+        Resp(201, UPLOADED) if Path(path).name == "a-r2.fit" else ApiError("auth_required", "401", 401))
+    with pytest.raises(PaceError) as err:
+        go(src)
+    assert err.value.code == "auth_required" and load_ledger()["a"]["r2"]["status"] == "uploaded"
+    assert set(INVALIDATE) <= set(invalidated) and load_settings()["a"]["last_run"] is not None
+    assert [p.name for p in tmp_dir().iterdir()] == [".gitignore"]
+
+
+def test_auth_required_on_a_rename_keeps_the_upload(fake):
+    enable("a", "2026-12-01")
+    fake.answers["set_activity_name"] = ApiError("auth_required", "401", 401)
+    with pytest.raises(PaceError):
+        go(FakeSource("a", [ride("r1", "2026-12-15T16:00:00")]))
+    rec_ = load_ledger()["a"]["r1"]
+    assert (rec_["status"], rec_["garmin_id"], rec_["rename"]) == ("uploaded", 1000000001, "pending")
+
+
+def test_tmp_is_emptied_before_a_run(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
+    tmp_dir().mkdir(parents=True, exist_ok=True)
+    (tmp_dir() / "a-old.fit").write_bytes(FIT)
+    go(src)
+    assert [p.name for p in tmp_dir().iterdir()] == [".gitignore"]
+
+
+def test_last_run_recorded(fake):
+    enable("a", "2026-12-01")
+    go(FakeSource("a", [ride("r1", "2026-12-15T16:00:00")]))
+    assert load_settings()["a"]["last_run"] == {"at": NOW.isoformat(), "status": "ok", "uploaded": 1}
