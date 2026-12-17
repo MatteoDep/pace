@@ -11,6 +11,7 @@ from pace.sync import state
 
 STATUSES = ("ok", "in_use", "auth_required", "not_logged_in", "error")
 EXTS = ("fit", "gpx", "tcx")
+MAX_FILE_BYTES = 50 * 2**20  # the largest file a source hands over, and pace unpacks from gzip
 
 
 @dataclass(frozen=True)

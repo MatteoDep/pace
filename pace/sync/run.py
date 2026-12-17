@@ -9,6 +9,7 @@ calls get the budget's time left.
 
 import asyncio
 import gzip
+import hashlib
 import io
 import re
 import time
@@ -23,11 +24,11 @@ from typing import Any
 
 import pace.auth
 from pace import ratelimit
-from pace.api import ApiError, safe_call
+from pace.api import ApiError, ends_budget, safe_call
 from pace.envelope import PaceError, log
 from pace.sync.match import MAX_SPAN_S, find_match
-from pace.sync.source import (EXTS, STATUSES, Listing, LoginStore, Source, SourceActivity, SourceError, SourceFile,
-                              login_hint)
+from pace.sync.source import (EXTS, MAX_FILE_BYTES, STATUSES, Listing, LoginStore, Source, SourceActivity,
+                              SourceError, SourceFile, login_hint)
 from pace.sync.state import (LOOKBACK_DAYS, MAX_ATTEMPTS, load_ledger, load_settings, run_lock, save_ledger,
                              tmp_dir, update_settings)
 from pace.writes import invalidate
@@ -38,13 +39,14 @@ RIDE_MIN_S = 20.0  # a ride starts only while this much of the budget's time is 
 SOURCE_MARGIN_S = 10.0  # a source call gets the time left minus this
 PENDING_GRACE = timedelta(days=1)  # a pending upload Garmin still does not list after this is failed
 RESOLVE_WAITS_S = (5.0, 10.0)  # waits before looking this run's pending uploads up again
-MAX_FILE_BYTES = 50 * 2**20
+TEMP_ID_MAX = 64  # a longer source id is cut to 48 characters plus a hash in the temp file name
 #: Cached activity lists an upload makes stale; a rename adds `get_activity:<id>`.
 INVALIDATE = ("get_activities_by_date:", "activities:", "get_last_activity")
 #: Garmin refusing the call itself: a refused rename is not retried. Uploads also count `internal`.
 REFUSALS = ("rejected", "not_found", "endpoint_unavailable", "bad_args")
 
 _DAY = timedelta(days=1)
+_UNSAFE = re.compile(r"[^A-Za-z0-9_-]")
 _LOST = {"code": "not_found", "message": "Garmin did not list the upload a day after it was sent"}
 _NOT_LISTED = "Not listed: the run's time ran out."
 
@@ -106,18 +108,20 @@ def parse_upload(resp: Any) -> tuple[str, int | None, str | None]:
 
 
 def _trouble(err: ApiError) -> str | None:
-    """The `stopped` code when every later Garmin call would fail too: the budget spent (`deferred`),
-    Garmin throttling, or no answer at all (both stop the budget in safe_call); else None."""
+    """The `stopped` code when every later Garmin call would fail too: the budget spent (`deferred`), or
+    an error that stops the budget in safe_call (Garmin throttling or not answering); else None."""
     if err.code == "deferred":
         return "budget"
-    if err.code == "rate_limited" or (err.code == "network" and err.http is None):
-        return err.code
-    return None
+    return err.code if ends_budget(err) else None
 
 
 def _temp_name(source: str, source_id: str, ext: str) -> str:
-    """`<source>-<id>.<ext>` with every character outside [A-Za-z0-9_-] replaced, so it stays in tmp/."""
-    return re.sub(r"[^A-Za-z0-9_-]", "_", f"{source}-{source_id}") + f".{ext}"
+    """`<source>-<id>.<ext>` with every character outside [A-Za-z0-9_-] replaced, so it stays in tmp/; an id
+    longer than TEMP_ID_MAX keeps its first 48 characters and 12 hex digits of its sha256."""
+    safe = _UNSAFE.sub("_", source_id)
+    if len(safe) > TEMP_ID_MAX:
+        safe = f"{safe[:48]}-{hashlib.sha256(safe.encode()).hexdigest()[:12]}"
+    return f"{_UNSAFE.sub('_', source)}-{safe}.{ext}"
 
 
 @dataclass(frozen=True)
@@ -478,7 +482,12 @@ class _Run:
             return True
         path = tmp_dir() / _temp_name(s.name, ride.source_id, file.ext)
         try:
-            path.write_bytes(data)
+            try:
+                path.write_bytes(data)
+            except OSError as exc:  # disk full or the like: every later ride would meet it too
+                log(f"sync: temp file not written: {type(exc).__name__}: {exc.strerror}")
+                self.stopped = self.stopped or "internal"
+                return False
             ok, resp, err = await safe_call("upload_activity", str(path))
         finally:
             path.unlink(missing_ok=True)

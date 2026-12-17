@@ -2,6 +2,7 @@
 
 import asyncio
 import gzip
+import hashlib
 import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -485,6 +486,34 @@ def test_temp_name_stays_in_tmp(fake):
     assert load_ledger()["a"]["../x/y"]["status"] == "uploaded"
 
 
+def test_long_ids_get_a_short_temp_name(fake):
+    enable("a", "2026-12-01")
+    long_id = "x/" * 50  # 100 characters
+    go(FakeSource("a", [ride("y" * 64, "2026-12-14T16:00:00"), ride(long_id, "2026-12-15T16:00:00")]))
+    safe = "x_" * 50
+    assert [Path(c[1][0]).name for c in fake.calls if c[0] == "upload_activity"] == [
+        f"a-{safe[:48]}-{hashlib.sha256(safe.encode()).hexdigest()[:12]}.fit", "a-" + "y" * 64 + ".fit"]
+
+
+def test_temp_write_failure_stops_the_run(fake, monkeypatch):
+    enable("a", "2026-12-01")
+    tmp, write = tmp_dir(), Path.write_bytes
+
+    def disk_full(path: Path, data: bytes) -> int:
+        if path.parent != tmp:
+            return write(path, data)
+        write(path, data[:1])  # a partial file is left behind
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    data = go(src)
+    entry = data["sources"][0]
+    assert data["stopped"] == "internal" and ids(entry["remaining"]) == ["r2", "r1"] and entry["failed"] == []
+    assert "upload_activity" not in fake.methods() and load_ledger().get("a", {}) == {}
+    assert [p.name for p in tmp.iterdir()] == [".gitignore"]
+
+
 def test_duplicate_is_on_garmin(fake):
     enable("a", "2026-12-01")
     src = FakeSource("a", [ride("r1", "2026-12-15T16:00:00")])
@@ -551,6 +580,20 @@ def test_pending_upload_left_for_a_later_run(fake):
     assert (rec_["status"], rec_["garmin_id"], rec_["rename"]) == ("uploaded", None, "pending")
     assert "set_activity_name" not in fake.methods() and fake.methods().count("get_activities_by_date") == 3
     assert data["sources"][0]["uploaded"][0]["garmin_id"] is None and data["stopped"] is None
+
+
+def test_resolve_looks_up_only_this_runs_uploads(fake):
+    enable("a", "2026-12-01")
+    seed("a", {"old": rec("uploaded", "2026-12-05T16:00:00", rename="pending")})  # sent 2 h ago, not listed yet
+    src = FakeSource("a", [ride("old", "2026-12-05T16:00:00"), ride("r1", "2026-12-15T16:00:00")])
+    fake.answers["upload_activity"] = Resp(202, PENDING)
+    go(src)
+    lookups = [c[1] for c in fake.calls if c[0] == "get_activities_by_date"]
+    assert lookups[0] == ("2026-12-04", "2026-12-16", None)  # step 3 covers both
+    assert lookups[1:] == [("2026-12-14", "2026-12-16", None)] * 2  # the resolve step only the new upload
+    led = load_ledger()["a"]
+    assert (led["old"]["status"], led["old"]["garmin_id"]) == ("uploaded", None)
+    assert ids(go(src, dry_run=True)["sources"][0]["planned"]) == []  # neither is uploaded again
 
 
 def test_resolve_waits_only_while_time_is_left(fake):
@@ -728,13 +771,24 @@ def test_pending_renames_outside_the_window_are_sent(fake, invalidated):
     assert load_ledger()["a"]["old"]["rename"] == "pending"
 
 
-def test_rename_server_error_keeps_going(fake):
+@pytest.mark.parametrize("err", [ApiError("network", "Server error (503)", 503),
+                                 ApiError("internal", "Unexpected error: x")])
+def test_rename_error_keeps_going(fake, err):
     enable("a", "2026-12-01")
     src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
-    fake.answers["set_activity_name"] = ApiError("network", "Server error (503)", 503)
+    fake.answers["set_activity_name"] = err
     data = go(src)
     assert data["stopped"] is None and len(data["sources"][0]["uploaded"]) == 2
     assert {r["rename"] for r in load_ledger()["a"].values()} == {"pending"}
+
+
+def test_rename_throttled_ends_the_loop(fake):
+    enable("a", "2026-12-01")
+    src = FakeSource("a", [ride("r1", "2026-12-14T16:00:00"), ride("r2", "2026-12-15T16:00:00")])
+    fake.answers["set_activity_name"] = ApiError("rate_limited", "429", 429)
+    data = go(src)
+    assert data["stopped"] == "rate_limited" and ids(data["sources"][0]["remaining"]) == ["r1"]
+    assert fake.methods().count("upload_activity") == 1 and load_ledger()["a"]["r2"]["rename"] == "pending"
 
 
 def test_auth_required_mid_run_keeps_earlier_rides(fake, invalidated):
