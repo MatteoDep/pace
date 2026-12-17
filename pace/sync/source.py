@@ -1,5 +1,6 @@
 """The source interface: what a sync source must offer, and the types it exchanges with `pace sync`."""
 
+import builtins
 import shlex
 from dataclasses import dataclass
 from datetime import datetime
@@ -91,7 +92,7 @@ class Source(Protocol):
 
     def download(self, store: LoginStore, activity: SourceActivity, timeout_s: float) -> SourceFile: ...
 
-    def logout(self, store: LoginStore) -> list[str]: ...  # names of the files removed
+    def logout(self, store: LoginStore) -> builtins.list[str]: ...  # names of the files removed
 
 
 def login_hint(name: str) -> str:
