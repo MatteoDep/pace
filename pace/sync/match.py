@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pace.sync.source import SourceActivity
 
 MIN_SPAN_S = 60.0  # shorter spans count as this long
+MAX_SPAN_S = 7 * 86400.0  # longer (or negative, or not finite) durations are garbled
 OVERLAP = 0.5  # share of the longer span that must overlap
 
 
@@ -15,7 +16,7 @@ def garmin_span(row: dict) -> tuple[datetime, float] | None:
         duration = float(row["duration"])
     except (KeyError, TypeError, ValueError):
         return None
-    if duration != duration or duration in (float("inf"), float("-inf")):
+    if not 0 <= duration <= MAX_SPAN_S:  # also rejects NaN
         return None
     return start, max(duration, MIN_SPAN_S)
 

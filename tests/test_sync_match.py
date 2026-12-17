@@ -51,3 +51,8 @@ def test_short_recording_inside_a_ride_does_not_hide_it():
 def test_zero_duration_ride_uses_a_minute():
     assert find_match(ride(dur=0), [row(1000000001, "2026-12-15 16:53:00", 60)])
     assert find_match(ride(dur=0), [row(1000000001, "2026-12-15 16:53:20", 3600)]) is None
+
+
+def test_absurd_durations_are_skipped():
+    rows = [row(1000000001, "2026-12-15 16:52:56", d) for d in (1e30, -5, float("inf"))]
+    assert find_match(ride(), rows) is None
