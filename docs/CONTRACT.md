@@ -868,11 +868,12 @@ A request whose `id` and `hash` the log holds as `applied` is reported `applied`
 | status | when | the coach |
 |---|---|---|
 | `applied` | done, or nothing to write: shoe already set, weigh-in already there, already applied, or a duplicate of an earlier `weight.add` with the same values in this run | deletes the document |
-| `refused` | a check failed; Garmin answered `rejected` or `not_found`; the third counted failure ("gave up after 3 attempts"); or a failure 7 or more days after the request's first one ("gave up: failing since ...") | deletes the document and tells the athlete the reason |
+| `refused` | a check failed; Garmin answered `rejected` or `not_found`; the third counted failure, at least 6 hours after the second ("gave up after 3 attempts"); or a failure 7 or more days after the request's first one ("gave up: failing since ...") | deletes the document and tells the athlete the reason |
 | `failed` | `network`, `rate_limited`, `endpoint_unavailable`, `internal` or `deferred`, or not attempted (below) | keeps the document for the next run |
 | `planned` | only with `--dry-run`: the writes in `did` would run | nothing |
 
 A failure counts toward the three attempts unless Garmin throttled (`rate_limited`) or did not answer (`network` with no HTTP status), or the call was not sent (`deferred`, which is not logged).
+It also counts only when it comes at least 6 hours after the request's previous counted failure, so retries during one Garmin outage are one attempt; every failure is logged all the same, and one logged without a readable time counts.
 `endpoint_unavailable` (a 403, or a 400 on a read) counts like a 5xx instead of refusing at once, because Garmin's edge sometimes answers a passing 403.
 A request that fails 7 or more days (host local dates) after its first logged failure is refused, whatever its failures were, so a request Garmin never answers cannot hold up the requests behind it for good.
 After a request fails, later requests in the same run for the same target (the activity's shoe, its RPE, its feel, or the weigh-in date) are `failed` "not attempted" and not logged, so an older press never lands after a newer one.

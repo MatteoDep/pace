@@ -136,6 +136,7 @@ def test_schema_entry_and_block() -> None:
     assert block["ops"] == {op: {"params": list(pr.PARAMS[op]), "required": list(pr.REQUIRED[op])} for op in pr.OPS}
     assert (block["max_attempts"], block["max_calls"], block["max_seconds"]) == (3, pr.MAX_CALLS, pr.MAX_SECONDS)
     assert block["kg_range"] == [25, 250] and block["max_age_days"] == 365 and block["max_failing_days"] == 7
+    assert block["attempt_spacing_hours"] == 6
     assert block["refused_codes"] == list(pr.REFUSED_CODES) and block["statuses"] == list(pr.STATUSES)
     assert "requests" in schema["groups"]
     assert "requests apply" in schema["writes"]["confirm"]

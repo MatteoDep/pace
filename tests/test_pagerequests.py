@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -321,19 +321,88 @@ def test_error_codes_map(fake, code, http, status) -> None:
         assert [(e["status"], e["code"], e["http"]) for e in logged()] == [(status, code, http)]
 
 
-def test_third_failure_becomes_refused(fake) -> None:
-    fake.answers["connectapi"] = ApiError("network", "HTTP error (503)", 503)
-    assert [run([effort()])[0]["status"] for _ in range(3)] == ["failed", "failed", "refused"]
+class Clock:
+    """The time `requests apply` logs and measures the hours between failures with."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 11, 27, 8, tzinfo=timezone.utc)
+
+    def forward(self, **delta: float) -> None:
+        self.now += timedelta(**delta)
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    c = Clock()
+    monkeypatch.setattr(pr, "_now", lambda: c.now)
+    return c
+
+
+SERVER_ERRORS = [("network", 503), ("endpoint_unavailable", 403)]
+
+
+@pytest.mark.parametrize(("code", "http"), SERVER_ERRORS)
+def test_third_failure_becomes_refused(fake, clock, code, http) -> None:
+    fake.answers["connectapi"] = ApiError(code, "HTTP error", http)
+    statuses = []
+    for _ in range(3):
+        statuses.append(run([effort()])[0]["status"])
+        clock.forward(hours=6)
+    assert statuses == ["failed", "failed", "refused"]
     assert logged()[-1]["reason"].startswith("gave up after 3 attempts")
     fake.calls.clear()
     [res] = run([effort()])
     assert res["status"] == "refused" and res["reason"] == "gave up after 3 attempts" and fake.calls == []
 
 
+@pytest.mark.parametrize(("code", "http"), SERVER_ERRORS)
+def test_failures_within_six_hours_count_once(fake, clock, code, http) -> None:
+    fake.answers["connectapi"] = ApiError(code, "HTTP error", http)
+    # counted at 0 h and, though a failure came in between, at 6 h; 11:59 h is too soon for the third
+    for minutes in (0, 10, 10, 339, 1, 359):
+        clock.forward(minutes=minutes)
+        assert run([effort()])[0]["status"] == "failed"
+    assert len(logged()) == 6
+    clock.forward(minutes=1)
+    assert run([effort()])[0]["status"] == "refused"
+
+
+def test_failures_are_spaced_per_request(fake, clock) -> None:
+    fake.answers["connectapi"] = ApiError("network", "HTTP error (503)", 503)
+    for hours in (0, 3, 3, 3, 3):  # r2 fails between the failures of r1
+        clock.forward(hours=hours)
+        last = run([effort(id="r1" if clock.now.hour in (8, 14, 20) else "r2")])[0]
+    assert (last["id"], last["status"]) == ("r1", "refused")
+
+
+@pytest.mark.parametrize("time", [None, "yesterday", 5])
+def test_logged_failure_without_a_usable_time_counts(fake, clock, time) -> None:
+    first = effort()
+    old = {"id": "r1", "hash": pr.content_hash(first["op"], first["params"]), "op": "effort.set", "status": "failed",
+           "code": "network", "http": 503, "reason": "HTTP error (503)", "time": time}
+    pr.log_path().write_text((json.dumps(old) + "\n") * 2)
+    fake.answers["connectapi"] = ApiError("network", "HTTP error (503)", 503)
+    assert run([first])[0]["status"] == "refused"
+
+
+def test_clock_set_back_still_gives_up_after_a_week(fake, clock) -> None:
+    fake.answers["connectapi"] = ApiError("network", "HTTP error (503)", 503)
+    clock.forward(days=400)
+    run([effort()])
+    clock.forward(days=-400)
+    for day in range(8):
+        [res] = run([effort()], today=TODAY + timedelta(days=day))
+        assert res["status"] == ("failed" if day < 7 else "refused")
+        clock.forward(days=1)
+    assert res["reason"].startswith("gave up: failing since 2026-11-27")
+
+
 @pytest.mark.parametrize(("code", "http"), [("rate_limited", 429), ("network", None)])
-def test_throttle_and_no_answer_do_not_count(fake, code, http) -> None:
+def test_throttle_and_no_answer_do_not_count(fake, clock, code, http) -> None:
     fake.answers["connectapi"] = ApiError(code, "boom", http)
-    assert [run([effort()])[0]["status"] for _ in range(4)] == ["failed"] * 4
+    for _ in range(4):
+        assert run([effort()])[0]["status"] == "failed"
+        clock.forward(hours=6)
 
 
 def test_failure_blocks_later_requests_for_the_same_target(fake) -> None:
