@@ -75,6 +75,7 @@ Writes: (G) is a Garmin write that needs the user's yes; (L) is a local write (d
 | profile | `pace profile show` | none | Name, profile and unit system. |
 | profile | `pace profile settings` | none | Profile settings, including the unit system. |
 | requests | `pace requests apply` | none | (G) Apply the athlete's dashboard requests: shoe, RPE/feel, weigh-in (the press on the page is the yes). |
+| requests | `pace requests list` | none | Which dashboard requests wait on this computer, and what became of the recent ones (applied, or refused with the `reason`)? No network call. |
 | sync | `pace sync sources` | none | Which sync sources exist: enabled, `since`, logged in, token expiry, last run, rides given up (`gave_up`)? No network call. |
 | sync | `pace sync enable` | none | (L) Turn a source on from `--since` (default 14 days back); the athlete's yes for its uploads. Returns `hint` when not logged in. |
 | sync | `pace sync disable` | none | (L) Stop `pace sync run` for a source; its login and ledger stay. |

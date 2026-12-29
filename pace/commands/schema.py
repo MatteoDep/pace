@@ -174,6 +174,11 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "--dry-run makes the validation reads and writes nothing, not even the log.",
      "keyed": "none", "args": ["FILE"], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0,
      "write": True},
+    {"name": "requests list", "help": "The dashboard requests saved on this computer: {waiting, outcomes}. waiting lists "
+     "those the next requests apply gets, each {id, at, op, params}; outcomes the newest 50 done, oldest first, each "
+     "{id, at, op, params, status (applied | refused), reason, time (ISO UTC)}. Reads one local file "
+     "($PACE_HOME/dashboard/requests-pending.json), empty lists without it; no login and no network call.",
+     "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "sync sources", "help": "Every known sync source: {name, title, builtin, enabled, since, logged_in, remembered, "
      "expires_at, last_run ({at, status, uploaded} or null), gave_up}. gave_up lists the rides given up after "
      "3 failed attempts, each {source_id, start, title, code, message, at}, at (ISO UTC) being its last failure, "
@@ -331,7 +336,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
                    "chart": "PNG charts: volume, plan, recovery, sleep, weight, intensity, activity.",
                    "export": "Dashboard export: run the recipe of read commands and write the bundle file.",
                    "init": "Athlete folders: create or refresh one; adopt the default data.",
-                   "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed.",
+                   "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed; list what waits.",
                    "sync": "Sync rides from other apps (MyWhoosh built in) into Garmin Connect: sources, enable, run.",
                    "zones": "Lactate thresholds and zones: estimate from history, analyze field tests, record, accept (local file); push to the watch."},
         "commands": commands,

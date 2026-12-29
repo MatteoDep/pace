@@ -20,7 +20,7 @@ def load_json(path: Path, empty: dict[str, Any], what: str) -> dict[str, Any]:
         return copy.deepcopy(empty)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise PaceError("internal", f"{what} unreadable: {exc}", hint=hint) from None
     if not isinstance(data, dict):
         raise PaceError("internal", f"{what} unreadable: expected a JSON object", hint=hint)

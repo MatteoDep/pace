@@ -881,6 +881,22 @@ An unexpected error inside one request makes it `failed` with `internal`; the ot
 
 `--dry-run` reads the log without taking its lock, makes the reads of the checks, and writes nothing to Garmin or to the log.
 
+### Waiting requests
+
+`pace requests list` reads `$PACE_HOME/dashboard/requests-pending.json`, the requests the local dashboard server saved on this computer.
+It needs no Garmin login, makes no network call and writes nothing.
+`data` is `{"waiting", "outcomes"}`, two empty lists when there is no file.
+
+| list | item | order |
+|---|---|---|
+| `waiting` | `{"id", "at", "op", "params"}`, at most 200: checked, not applied yet | as received |
+| `outcomes` | the same keys plus `status` (`applied` or `refused`), `reason` and `time` (ISO, UTC), the newest 50 | oldest first |
+
+`at` is null when the page sent no usable time.
+In an outcome refused by the first check, `op` is null when it is not one of the three, and `params` is `{}` when it could not be kept.
+A `failed` result of `requests apply` leaves its request in `waiting`.
+A damaged file is `internal`, and pace never overwrites it.
+
 ## Keeping this file honest
 
 `pace/envelope.py` owns the envelope keys and exit codes.

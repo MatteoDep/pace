@@ -82,6 +82,14 @@ def content_hash(op: Any, params: Any) -> str:
 
 # --- validation (no network) ----------------------------------------------------------------
 
+def valid_id(value: Any) -> bool:
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def cut_reason(reason: str) -> str:
+    return reason if len(reason) <= _REASON_CHARS else reason[:_REASON_CHARS - 3] + "..."
+
+
 def _q(value: Any) -> str:
     """An untrusted value for a message: repr, cut to 80 characters."""
     text = repr(value)
@@ -153,7 +161,7 @@ def check(req: Any, today: date) -> tuple[str, dict[str, Any]]:
     if not isinstance(req, dict):
         raise _bad(f"a request must be a JSON object, not {type(req).__name__}")
     rid = req.get("id")
-    if not isinstance(rid, str) or not _ID.fullmatch(rid):
+    if not valid_id(rid):
         raise _bad(f"id must match {ID_PATTERN}: {_q(rid)}")
     op = req.get("op")
     if not isinstance(op, str) or op not in OPS:
@@ -185,7 +193,7 @@ def check(req: Any, today: date) -> tuple[str, dict[str, Any]]:
     return op, out
 
 
-def _at(req: Any) -> datetime | None:
+def press_time(req: Any) -> datetime | None:
     """The press time, when it is an ISO datetime with a timezone; it only orders the requests."""
     value = req.get("at") if isinstance(req, dict) else None
     if not isinstance(value, str):
@@ -201,7 +209,7 @@ def _ordered(reqs: list[Any]) -> list[Any]:
     """By press time (stable); requests without a usable `at` keep their order, after the others."""
     keyed = []
     for i, r in enumerate(reqs):
-        at = _at(r)
+        at = press_time(r)
         keyed.append(((0, at, i) if at is not None else (1, i), r))
     return [r for _, r in sorted(keyed, key=lambda p: p[0])]
 
@@ -391,12 +399,12 @@ class _Run:
                 did: list[Any] | None = None, http: int | None = None, hash_: str | None = None,
                 record: bool = False) -> dict[str, Any]:
         rid = req.get("id") if isinstance(req, dict) else None
-        rid = rid if isinstance(rid, str) and _ID.fullmatch(rid) else None
+        rid = rid if valid_id(rid) else None
         version = req.get("version") if isinstance(req, dict) else None
         if not (_int(version) or (isinstance(version, str) and len(version) <= 64)):
             version = None
-        if reason is not None and len(reason) > _REASON_CHARS:
-            reason = reason[:_REASON_CHARS - 3] + "..."
+        if reason is not None:
+            reason = cut_reason(reason)
         if record and self.writer is not None and rid is not None:
             self.writer.append({"id": rid, "hash": hash_, "op": op, "status": status, "code": code, "http": http,
                                 "reason": reason, "time": datetime.now(timezone.utc).isoformat(timespec="seconds")})
