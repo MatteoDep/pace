@@ -26,6 +26,8 @@ JOB_TIMEOUT_S = 300
 EXPORT_TIMEOUT_S = 600
 REFRESH_S = 3600
 #: The next refresh after a job that could not reach Garmin: a computer that just woke has no network yet.
+#: It doubles, up to REFRESH_S, with each refresh in a row that fails so: one press Garmin keeps failing must not
+#: spend the day's calls.
 RETRY_S = 600
 #: Longest wait between two looks at the wall clock; the clock behind the wait stops while the computer sleeps.
 CHECK_S = 30
@@ -129,7 +131,8 @@ class Worker:
         self._running: str | None = None
         self._errors: dict[str, list[dict[str, Any]]] = {}
         self._attempt = _last_export()  # when the last refresh was asked for
-        self._retry_at: float | None = None
+        self._retry_at: float | None = None  # set by a network failure since the last refresh
+        self._retry_wait = RETRY_S
         self._stopping = False
         self._thread = threading.Thread(target=self._loop, name="pace-serve-worker", daemon=True)
 
@@ -161,6 +164,10 @@ class Worker:
             if (if_older_than_s is not None and self._attempt is not None
                     and 0 <= now - self._attempt < if_older_than_s):
                 return False
+            if self._retry_at is not None:
+                self._retry_wait = min(2 * self._retry_wait, REFRESH_S)
+            elif self._running is None and not self._asked - {"apply"}:  # the last refresh is over, and went well
+                self._retry_wait = RETRY_S
             self._attempt, self._retry_at = now, None
             # an old apply error with nothing waiting: the step runs no command and clears it
             self._ask("sync", "export", *(["apply"] if waits or self._errors.get("apply") else []))
@@ -226,7 +233,7 @@ class Worker:
 
     def _retry_soon(self) -> None:
         with self._changed:
-            self._retry_at = self._clock() + RETRY_S
+            self._retry_at = self._clock() + self._retry_wait
 
     @staticmethod
     def _time(at: float) -> datetime:

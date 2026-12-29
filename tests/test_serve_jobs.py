@@ -246,6 +246,55 @@ def test_press_failed_on_the_network_retries_after_10_minutes(w):
     _due_after_600(w)
 
 
+def _waits(w, count):
+    """Seconds, in steps of 60, until each of the next refreshes starts."""
+    out = []
+    for _ in range(count):
+        start = w.now
+        while SYNC not in w.drain():
+            w.now += 60
+        out.append(w.now - start)
+    return out
+
+
+def test_lasting_press_failure_makes_the_retries_rarer(w):
+    _press()
+    w.answers[APPLY] = _ok([_result("failed", "network")])
+    w.worker.ask_refresh()
+    w.drain()
+    assert _waits(w, 5) == [600, 1200, 2400, 3600, 3600]
+    w.answers[APPLY] = _ok([_result("applied")])
+    assert _waits(w, 2) == [3600, 3600]  # the last retry went well
+    w.answers[SYNC] = _err("network")
+    assert _waits(w, 3) == [3600, 600, 1200]
+
+
+def test_two_failing_jobs_in_one_refresh_count_once(w):
+    w.answers[SYNC] = w.answers[EXPORT] = _err("network")
+    w.worker.ask_refresh()
+    w.drain()
+    assert _waits(w, 3) == [600, 1200, 2400]
+
+
+def test_refresh_of_the_page_makes_the_retries_rarer_too(w):
+    w.answers[SYNC] = _err("network")
+    for _ in range(2):
+        w.worker.ask_refresh()
+        w.drain()
+    assert _waits(w, 1) == [1200]
+
+
+def test_second_ask_during_a_refresh_does_not_reset_the_wait(w):
+    w.answers[SYNC] = _err("network")
+    w.worker.ask_refresh()
+    w.drain()
+    w.worker.ask_refresh()
+    w.worker.ask_refresh()  # before the jobs of the first one said anything
+    w.during[SYNC] = w.worker.ask_refresh
+    w.drain()
+    assert _waits(w, 1)[0] >= 1200
+
+
 def test_sync_stopped_by_the_network_retries_after_10_minutes(w):
     w.answers[SYNC] = _sync(stopped="network")
     w.worker.ask_refresh()
@@ -281,7 +330,7 @@ def test_press_survives_an_hour_of_server_errors(w, home, monkeypatch):
     w.drain()
     assert writes.count(101) >= 13 and len(pending.load()["waiting"]) == 13
     down = False
-    w.now += 600
+    w.now += 3600
     w.drain()
     data = pending.load()
     assert data["waiting"] == [] and {r["status"] for r in data["outcomes"]} == {"applied"}
