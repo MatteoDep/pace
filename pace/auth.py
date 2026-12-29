@@ -1,5 +1,6 @@
 """Garmin Connect authentication and token management."""
 
+import dataclasses
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ from datetime import datetime
 from getpass import getpass
 
 import requests
+from garth.auth_tokens import OAuth1Token, OAuth2Token
 from garth.exc import GarthException, GarthHTTPError
 
 from garminconnect import (
@@ -68,6 +70,30 @@ def get_credentials() -> tuple[str, str]:
     return email, password
 
 
+def _stored_token[T](cls: type[T], name: str) -> T:
+    return cls(**json.loads((config.TOKEN_STORE / name).read_text()))
+
+
+def save_renewed_token(garth_client) -> None:
+    """Write the oauth2 token garth renewed in memory, so the next process starts from it.
+
+    Only for the login still in the store: after a logout (the first read fails, nothing is created)
+    or a login to another account nothing is written. A failure is logged, never raised.
+    """
+    from pace import envelope, store  # here: store -> envelope -> api -> auth is a cycle
+
+    path = config.TOKEN_STORE / "oauth2_token.json"
+    try:
+        token = garth_client.oauth2_token
+        if token == _stored_token(OAuth2Token, path.name):
+            return
+        with store.locked(path):
+            if _stored_token(OAuth1Token, "oauth1_token.json") == garth_client.oauth1_token:
+                store.save_json(path, dataclasses.asdict(token))
+    except (OSError, ValueError, TypeError, envelope.PaceError) as exc:
+        envelope.log(f"Renewed Garmin token not saved: {exc}")
+
+
 def init_api() -> Garmin | None:
     """Return authenticated Garmin client, or None on failure.
 
@@ -80,6 +106,7 @@ def init_api() -> Garmin | None:
     try:
         garmin = Garmin()
         garmin.login(str(config.TOKEN_STORE))
+        save_renewed_token(garmin.garth)
         return garmin
     except (
         FileNotFoundError,
@@ -93,6 +120,8 @@ def init_api() -> Garmin | None:
             raise _failed from exc
         if isinstance(exc, requests.exceptions.RequestException):
             raise  # interactive behaviour unchanged: only the token errors fall through to the prompt
+
+    from pace import store  # here: see save_renewed_token
 
     while True:
         try:
@@ -114,7 +143,8 @@ def init_api() -> Garmin | None:
                 except GarthException:
                     continue
 
-            garmin.garth.dump(str(config.TOKEN_STORE))
+            with store.locked(config.TOKEN_STORE / "oauth2_token.json"):
+                garmin.garth.dump(str(config.TOKEN_STORE))
             return garmin
 
         except GarminConnectAuthenticationError:
