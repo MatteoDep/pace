@@ -27,7 +27,8 @@ HINTS: dict[str, str] = {
                 " Garmin Connect, then retry. Do not retry unchanged.",
     "network": "Transient. Retry once after a few seconds."
                " For writes, verify with the matching read before retrying.",
-    "deferred": "The call or time budget of `pace export` or `pace requests apply` ran out, or Garmin throttled"
+    "deferred": "The call or time budget of `pace export` or `pace requests apply` ran out,"
+                " or the shared hourly or daily call limit is reached, or Garmin throttled"
                 " or did not answer earlier in the run; nothing was sent to Garmin. The next run continues.",
     "internal": "Unexpected. Re-run with --verbose for cache/fetch logs and report the message.",
 }

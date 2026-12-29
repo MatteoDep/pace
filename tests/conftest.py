@@ -54,3 +54,10 @@ def _no_real_garmin():
 @pytest.fixture(autouse=True)
 def _no_real_garmin_client(monkeypatch):
     monkeypatch.setattr(api, "get_api", _no_real_garmin)
+
+
+@pytest.fixture(autouse=True)
+def _own_call_history(monkeypatch, tmp_path):
+    """The shared limiter counts calls in config.CACHE_DB: a test must neither fill the real history nor be
+    held back by it. A test that sets its own CACHE_DB overrides this one."""
+    monkeypatch.setattr(config, "CACHE_DB", tmp_path / "calls" / "cache.db")

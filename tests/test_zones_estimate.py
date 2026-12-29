@@ -523,12 +523,13 @@ def test_garmin_fetcher_fit(monkeypatch):
 
 # --- fix round 1: Garmin errors, skip lists, wrist reasons, suggestions, sleep chunks ---
 
-def test_rate_limited_mid_estimate_is_partial_and_rerun_completes(stubs):
+@pytest.mark.parametrize("code", ["rate_limited", "deferred"])
+def test_garmin_limit_mid_estimate_is_partial_and_rerun_completes(stubs, code):
     full, _ = run(worked_fetcher())
-    f = worked_fetcher(errors={("details", 207): "rate_limited"})
+    f = worked_fetcher(errors={("details", 207): code})
     res, data = run(f)
     assert f.log[-1] == ("details", 207) and res["calls"] == f.calls == 4 + 2 * 6 + 2 * 2
-    assert {"kind": "run", "id": 207, "group": "steady", "error": "rate_limited"} in res["deferred"]
+    assert {"kind": "run", "id": 207, "group": "steady", "error": code} in res["deferred"]
     assert {x["id"] for x in res["deferred"] if x["kind"] == "run"} >= {211, 216, 220, 222, 301, 302, 303, 304}
     assert res["summary"]["partial"] is True and data["estimates"][-1]["partial"] is True
     again = FakeFetcher(worked_rows(), cache=f.cache)

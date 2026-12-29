@@ -52,7 +52,7 @@
 | `endpoint_unavailable` | 1 | 400 on a read, 403 (feature not enabled for account) |
 | `rejected` | 1 | 4xx on a write other than 401/403/404/408/429: Garmin refused the payload, and `message` carries its reason (e.g. "Gear's start date must be before activity's start date") |
 | `network` | 1 | connection failure or timeout, 408, 5xx (also when garth's own retries on them run out) |
-| `deferred` | 1 | only inside `pace export` or `pace requests apply`, when the run's call or time budget ran out or an earlier call ended it (Garmin throttled or did not answer); nothing was sent to Garmin |
+| `deferred` | 1 | in any command, when the shared hourly or daily call limit is reached (see Rate limits and cost); in a run with a budget (`pace export`, `pace requests apply`, `pace sync run`), also when its call or time budget ran out or an earlier call ended it (Garmin throttled or did not answer); nothing was sent to Garmin |
 | `internal` | 1 | anything else |
 | `internal` | 130 | aborted by user (Ctrl-C) |
 
@@ -127,7 +127,7 @@ The details payload carries no `*GMT` / `*Local` pair, so that local time is the
 
 Every command entry in `pace schema` carries `exportable`, and the top-level `export` block lists the flags a dashboard recipe may never use (`refused_flags`).
 
-Garmin is called through one process-wide limiter, and `pace schema` publishes its numbers under `data.limits`:
+Garmin is called through one limiter, shared by every pace process on the same data directory, and `pace schema` publishes its numbers under `data.limits`:
 
 | limit | value | meaning |
 |---|---|---|
@@ -137,9 +137,17 @@ Garmin is called through one process-wide limiter, and `pace schema` publishes i
 | `max_days` | 366 | longer `--from`/`--to`/`--days` ranges are `bad_args` |
 | `cold_cache_seconds_per_day` | 6 | wall time per uncached day (`60 / calls_per_minute`) |
 
-A date-keyed command issues one Garmin call per day, so a cold range costs roughly `days x 6 s`: `--days 7` about 40 s, `--days 30` about 3 minutes, the 366-day maximum about 37 minutes.
+A date-keyed command issues one Garmin call per day, so a cold range costs roughly `days x 6 s`: `--days 7` about 40 s, `--days 30` about 3 minutes.
 A warm cache costs nothing; TTLs are today `spec.ttl` (5 min wellness, 1 h training, 1 day static), yesterday 1 day, older 7 days.
 Prefer a narrow range, and expect `--days 30` to sit there for minutes rather than to fail.
+
+The limiter keeps the times of the last day's calls in the `calls` table of the cache database, so commands that run at the same time or one after the other count together.
+`pace cache clear` keeps that table.
+When the database cannot be used, the process counts only its own calls (logged with `--verbose`).
+A call waits for the minimum gap and the one-minute cap.
+When it would have to wait more than 90 s, because the hourly or daily cap is reached, it is not sent and comes back at once as `deferred`, with a message such as `Not sent: the limit of 100 calls an hour is reached; free again in 31 min`.
+In a date-keyed command the days not read are `{"date", "error"}` items; the days read are cached, so repeating the command later continues from there.
+A cold range of more than 100 days always ends this way.
 
 `pace export` runs several commands in one process under a budget: a cap on Garmin calls, checked under the limiter lock so a gathered fan-out is counted call by call, and a deadline that includes the limiter's waits.
 A call that would exceed either is not sent and comes back as `deferred`; this includes a call that was waiting for a concurrency slot when the budget ended.
@@ -610,7 +618,7 @@ When the mark was already set before the estimate (and no `--retry-h4`), H4 is `
 Budget: `--max-calls` is a hard cap on every Garmin call of the run, the 2x extension included.
 Each picked run costs one `get_activity` and one `get_activity_details`, a FIT download one call, and the activity list, personal records and sleep stats a few more; cache hits are free.
 At the cap the remaining reads are not made: they are listed in `deferred` (`{"kind", "id"?, "error"?}`; a FIT read that failed also carries `detail`, its error message, and `hint` when the error has one), the methods run on what was read and the estimate is logged with `partial: true`.
-A `rate_limited` or `network` error stops further calls the same way (the entry carries `error`).
+A `rate_limited`, `network` or `deferred` (the shared call limit) error stops further calls the same way (the entry carries `error`).
 Other `internal` errors on a FIT download defer that one read; nothing is remembered about the run.
 A FIT file that keeps failing with such a non-parse error therefore keeps every estimate partial until the download succeeds (a known trade-off).
 Reads of runs older than one day are cached for 60 days under their own keys, so rerunning a capped or interrupted estimate continues from the cache.

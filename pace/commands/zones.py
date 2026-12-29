@@ -41,7 +41,7 @@ LIST_TTL = 600
 OLD_RUN_TTL = 60 * 86400        # zones reads of runs started more than 1 day ago
 NEW_RUN_TTL = 3600
 PR_DISTANCES_M = {1: 1000.0, 2: 1609.344, 3: 5000.0}   # Garmin PR typeId: 1 km, 1 mile, 5 km
-STOP_CODES = ("rate_limited", "network")   # a read failing with these defers every later miss
+STOP_CODES = ("rate_limited", "network", "deferred")   # a read failing with these defers every later miss
 DEFAULT_WEEKS = 8
 DEFAULT_MAX_CALLS = 40
 GARMIN_ZONES_PATH = "/biometric-service/heartRateZones"
@@ -164,7 +164,7 @@ class GarminFetcher:
 
 
 def estimated_seconds(calls: int, *, min_interval: float, per_minute: int, per_hour: int) -> int:
-    """Methods doc 14.7: minimum rate-limiter time for `calls` calls with no earlier calls in the process."""
+    """Methods doc 14.7: minimum rate-limiter time for `calls` calls with no earlier calls in the windows."""
     if calls <= 0:
         return 0
     k = calls - 1
@@ -274,7 +274,7 @@ class _Reads:
             self.deferred.append(entry)
 
     async def read(self, entry: dict, factory: Callable[[], Awaitable[Any]]) -> Any:
-        """Run one read; None when it was deferred (cap, or a rate-limit/network error that stops further calls),
+        """Run one read; None when it was deferred (cap, or a STOP_CODES error, which stops further calls),
         when a picked run is not found (skipped), or when a FIT file is unreadable (marked fit_unreadable).
         auth_required and every other error propagate."""
         try:
