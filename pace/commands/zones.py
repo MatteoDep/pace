@@ -25,7 +25,7 @@ from pace import hrv, thresholds, zones
 from pace.cache import Cache, CacheTracker
 from pace.charts.sources import sleep_chunks, sleep_stats
 from pace.commands._helpers import cached_call
-from pace.envelope import PaceError, Result
+from pace.envelope import TRANSIENT_CODES, PaceError, Result
 from pace.envelope import run as run_command
 from pace.factory import NO_CACHE_OPT
 from pace.ratelimit import limiter
@@ -41,7 +41,6 @@ LIST_TTL = 600
 OLD_RUN_TTL = 60 * 86400        # zones reads of runs started more than 1 day ago
 NEW_RUN_TTL = 3600
 PR_DISTANCES_M = {1: 1000.0, 2: 1609.344, 3: 5000.0}   # Garmin PR typeId: 1 km, 1 mile, 5 km
-STOP_CODES = ("rate_limited", "network")   # a read failing with these defers every later miss
 DEFAULT_WEEKS = 8
 DEFAULT_MAX_CALLS = 40
 GARMIN_ZONES_PATH = "/biometric-service/heartRateZones"
@@ -164,7 +163,7 @@ class GarminFetcher:
 
 
 def estimated_seconds(calls: int, *, min_interval: float, per_minute: int, per_hour: int) -> int:
-    """Methods doc 14.7: minimum rate-limiter time for `calls` calls with no earlier calls in the process."""
+    """Methods doc 14.7: minimum rate-limiter time for `calls` calls with no earlier calls in the windows."""
     if calls <= 0:
         return 0
     k = calls - 1
@@ -274,7 +273,7 @@ class _Reads:
             self.deferred.append(entry)
 
     async def read(self, entry: dict, factory: Callable[[], Awaitable[Any]]) -> Any:
-        """Run one read; None when it was deferred (cap, or a rate-limit/network error that stops further calls),
+        """Run one read; None when it was deferred (cap, or a TRANSIENT_CODES error, which stops further calls),
         when a picked run is not found (skipped), or when a FIT file is unreadable (marked fit_unreadable).
         auth_required and every other error propagate."""
         try:
@@ -283,7 +282,7 @@ class _Reads:
             self._defer(entry)
             return None
         except PaceError as err:
-            if err.code in STOP_CODES:
+            if err.code in TRANSIENT_CODES:
                 self.f.max_calls = self.f.calls
                 self._defer({**entry, "error": err.code,
                              **({"detail": err.message} if entry["kind"] == "fit" else {})})
@@ -524,7 +523,7 @@ async def run_estimate(fetcher: Fetcher, data: dict, *, today: date, weeks: int 
     (always, partial when reads were deferred). Owns mark_no_rr(id, "rr_rejected") when aligned_rr raises and
     mark_no_rr(id, "fit_unreadable") when a FIT download cannot be parsed (fitmod.FitUnreadable only).
 
-    A rate_limited or network error stops further Garmin calls: that read and every later miss are deferred
+    A rate_limited, network or deferred error stops further Garmin calls: that read and every later miss are deferred
     (entries carry "error" for the failing read) and the estimate is partial; a picked run not found is skipped.
     H4 outcomes are recorded in start-time order within this estimate; runs counted by earlier estimates are
     never counted again. `record` is the record `--save` stores, or None; its `method` reads
@@ -650,16 +649,17 @@ def _runs_since(data: dict, rows: list[dict]) -> list[dict]:
     return ([max(before, key=lambda r: (_row_day(r), _start_key(r)))] if before else []) + after
 
 
-async def _garmin_zones(cache: Cache, tracker: CacheTracker, refresh: bool) -> list[dict] | None:
-    """The watch's HR zones; any failure but auth leaves them unknown (show still answers from local data)."""
+async def _garmin_zones(cache: Cache, tracker: CacheTracker, refresh: bool) -> tuple[list[dict] | None, str | None]:
+    """(the watch's HR zones, why they could not be read); any failure but auth leaves them unknown (show still
+    answers from local data)."""
     try:
         payload = await cached_call("connectapi", GARMIN_ZONES_PATH, cache=cache, ttl=GARMIN_ZONES_TTL,
                                     tracker=tracker, refresh=refresh)
     except PaceError as err:
         if err.code == "auth_required":
             raise
-        return None
-    return [e for e in payload if isinstance(e, dict)] if isinstance(payload, list) else None
+        return None, f"watch zones unreadable ({err.code}): {err.message}"
+    return [e for e in payload if isinstance(e, dict)] if isinstance(payload, list) else None, None
 
 
 @app.command("show")
@@ -680,12 +680,14 @@ def show(no_cache: bool = NO_CACHE_OPT) -> None:
                 if err.code == "auth_required":
                     raise
                 due_error = f"activity list unreadable ({err.code}): {err.message}"
-            garmin = await _garmin_zones(cache, tracker, no_cache)
+            garmin, garmin_error = await _garmin_zones(cache, tracker, no_cache)
         finally:
             cache.close()
         out = zones.status(data, today=today, garmin_zones=garmin, runs_since=_runs_since(data, rows))
         if due_error:
             out["due"], out["due_error"] = None, due_error
+        if garmin_error:
+            out["garmin_error"] = garmin_error
         return Result(out, tracker.report())
 
     run_command("zones show", {"no_cache": no_cache}, work)

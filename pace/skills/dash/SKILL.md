@@ -32,6 +32,8 @@ A request document goes into the list only when its `op` is `shoe.set`, `effort.
 ## Steps
 
 1. In parallel: `pace diary show --limit 1` (for `dashboard.url` and the settings `checkin.weight_days`, `checkin.gear` and `units`), Read `../pace/dashboard.md`, and `pace sync run` with a 5-minute timeout (rides from other apps, uploaded to Garmin; nothing enabled is fine).
+   When `dashboard.url` is a `ts.net` address (the athlete's own server, which applies requests and settings itself): run `pace export` with a 10-minute timeout, skip steps 2 to 6, and reply; when the export is "busy", run it once more.
+   When `dashboard.url` is unset: reply that no dashboard is set, with the sync parts of Reply, and stop.
 2. In parallel, on the artifact at `dashboard.url`: ArtifactData list `data/requests/pending`, get `data/settings-pending`, list `datasets`, get `data/settings-current`; Artifact list with `scope: "assets"`.
 3. In parallel, and with nothing pending go on to step 4:
    - Requests per dashboard.md, Requests, with the list on stdin: `pace requests apply -` with a 5-minute timeout and a quoted heredoc (delimiter `PACE_REQ_JSON`) holding the list as one line of compact JSON.
@@ -62,4 +64,5 @@ Any other error: name it once in the reply, with its message.
 
 At most two lines: what was applied (a short phrase per request or setting), each refused request with its reason, the data time (`Generated` as local HH:MM), and each stale dataset with its error (per dashboard.md, Refresh, where `deferred` is not reported).
 Add "synced N rides from <Title>" when any were uploaded, "M left for the next run" when a source's `remaining` is not empty (naming `stopped` when it is a Garmin error code), and "N <Title> rides could not be synced, ask the coach" for `failed` rides with `gave_up` and `new`.
+With a `ts.net` address: "Dashboard data refreshed; your server also does this by itself, every hour.", plus the sync and stale parts above, or, when still busy, "Your server is refreshing the dashboard right now."
 With nothing pending and nothing stale: "Dashboard refreshed, data as of HH:MM."

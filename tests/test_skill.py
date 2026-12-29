@@ -6,6 +6,7 @@ from pathlib import Path
 
 from pace.commands.schema import build_schema
 from pace.diary import PROFILE_KEYS, WEIGHT_DAYS_DEFAULT
+from pace.recipe import SECTIONS, VIEWS
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL_DIR = ROOT / "pace" / "skills" / "pace"
@@ -293,7 +294,7 @@ def test_dash_flow() -> None:
     for heading in ("## Requests", "## Settings", "## Refresh"):
         assert heading in DASHBOARD.read_text() and f"dashboard.md, {heading[3:]}" in flat, heading
     apply_at = lines.index(_line_with(lines, "pace requests apply -"))
-    assert apply_at < lines.index(_line_with(lines, "pace export"))
+    assert apply_at < lines.index(_line_with(lines, "   - `pace export`"))
     deletes = _line_with(lines, "delete", "`applied`")
     assert "`refused`" in deletes and "`failed`" in deletes and "no `id`" in deletes
     conflict = _line_with(lines, "conflict", "settings-pending")
@@ -453,3 +454,116 @@ def test_dash_syncs_first() -> None:
     flat = " ".join(" ".join(lines).split())
     for phrase in ("left for the next run", "could not be synced, ask the coach", "login needed"):
         assert phrase in flat, phrase
+
+
+def test_skill_handles_the_call_limit() -> None:
+    text = SKILL.read_text()
+    line = next(x for x in text.splitlines() if x.startswith("- `deferred`:"))
+    assert "do not retry now" in line and "was not sent" in line
+    review = text[text.index("Run review ("):text.index("Shoe check")]
+    assert "`effort_error`" in review and "do not ask" in review
+    assert "`garmin_error`" in text
+
+
+def test_dashboard_says_which_page_applies() -> None:
+    text = DASHBOARD.read_text()
+    assert re.findall(r"^## (.+)$", text, re.MULTILINE)[0] == "Which page"
+    lines = _section(text, "## Which page").splitlines()
+    assert "the server" in _line_with(lines, "| `https://", "ts.net")
+    assert "`/dash`" in _line_with(lines, "| `https://claude.ai/")
+    _line_with(lines, "| unset |")
+    # the coach neither writes a waiting press itself nor deletes the old page by itself
+    _line_with(lines, "Never write a `waiting` request to Garmin yourself")
+    _line_with(lines, "Never delete the artifact", "only when the athlete asks")
+    _line_with(lines, "Never open the page's address")
+    export = _line_with(lines, "`pace export`", "10-minute timeout")
+    assert "nothing to upload" in export
+    _line_with(lines, '"busy"', "once more after a minute")
+
+
+def test_dashboard_names_the_layout_as_built() -> None:
+    lines = _section(DASHBOARD.read_text(), "## Which page").splitlines()
+    built_in = _line_with(lines, "built-in sections:")
+    assert re.findall(r"`(\w+)`", built_in.split("built-in sections:")[1]) == list(SECTIONS)
+    view = _line_with(lines, "a view of one dataset")
+    assert all(f'"{v}"' in view for v in VIEWS)
+    _line_with(lines, "without a `layout`", "list the built-in ones too")
+
+
+def test_session_start_reads_the_served_page_requests() -> None:
+    lines = _section(SKILL.read_text(), "## Session start").splitlines()
+    listed = lines.index(_line_with(lines, "ts.net", "`pace requests list`"))
+    review = lines.index("Run review (every session start).")
+    assert listed < review
+    waiting = _line_with(lines, "`waiting`", "run review")
+    assert "never write it to Garmin yourself" in waiting
+    refused = _line_with(lines, "`refused`", "`time`")
+    assert "`checkin.last`" in refused and "once" in refused
+    # the store documents belong to the claude.ai page
+    _line_with(lines, "https://claude.ai/", "dashboard.md, Requests")
+
+
+def test_the_coach_never_runs_the_server() -> None:
+    line = _line_with(_section(SKILL.read_text(), "## Writes").splitlines(), "`pace serve`")
+    assert "never start, stop or install" in line and "`tailscale`" in line
+    ref = _line_with(REF.read_text().splitlines(), "`pace serve`")
+    assert "never you" in ref
+
+
+def test_busy_covers_the_export() -> None:
+    line = _line_with(SKILL.read_text().splitlines(), "- `internal` with \"busy\"")
+    assert "`pace export`" in line and "minute" in line
+
+
+def test_dash_with_a_served_page() -> None:
+    lines = _body_lines(DASH.read_text())
+    steps = lines[lines.index("## Steps"):]
+    served = _line_with(steps, "ts.net", "`pace export`")
+    assert "skip steps 2 to 6" in served
+    assert steps.index(_line_with(steps, "1. ")) < steps.index(served) < steps.index(_line_with(steps, "2. "))
+    assert "by itself" in _line_with(lines[lines.index("## Reply"):], "ts.net")
+
+
+def test_dash_without_a_dashboard_stops() -> None:
+    lines = _body_lines(DASH.read_text())
+    unset = _line_with(lines, "`dashboard.url` is unset")
+    assert "no dashboard is set" in unset and "stop" in unset
+    assert lines.index(unset) < lines.index(_line_with(lines, "2. In parallel, on the artifact"))
+
+
+def test_a_stated_value_never_races_a_waiting_press() -> None:
+    writes = _section(SKILL.read_text(), "## Writes").splitlines()
+    check = _line_with(writes, "Three exceptions")
+    assert "`pace requests list` right before" in check and "ts.net" in check and "dashboard.md, Which page" in check
+    way_out = _line_with(_section(DASHBOARD.read_text(), "## Which page").splitlines(), "another value for the same")
+    assert "after a minute" in way_out and "do not write" in way_out and "on the page" in way_out
+
+
+def test_the_switch_waits_for_an_empty_old_page() -> None:
+    lines = _section(DASHBOARD.read_text(), "## Which page").splitlines()
+    empty = _line_with(lines, "`data/requests/pending`", "`data/settings-pending`", "both empty")
+    assert lines.index(empty) < lines.index(_line_with(lines, "`pace diary set dashboard.url <address>`, then Refresh"))
+    switch = (ROOT / "README.md").read_text().split("### Switching from the claude.ai page")[1]
+    assert switch.index("shows nothing pending") < switch.index("pace diary set dashboard.url")
+
+
+def test_readme_sets_up_the_served_page() -> None:
+    text = (ROOT / "README.md").read_text()
+    part = re.sub(r"^ +", "", _section(text, "## Dashboard on your own devices"), flags=re.MULTILINE)
+    steps = ["\npace serve\n", "WorkingDirectory=%h/training\nExecStart=%h/.local/bin/pace serve\nRestart=always",
+             "WantedBy=default.target", "loginctl enable-linger", "tailscale serve --bg --https=8443 8788",
+             "Add to Home screen"]
+    at = [part.index(s) for s in steps]
+    assert at == sorted(at)
+    lines = part.splitlines()
+    _line_with(lines, "Never", "`--tcp`", "funnel")
+    _line_with(lines, "`--user`", "every user")
+    _line_with(lines, "same folder", "twice")
+    _line_with(lines, "systemd=true")
+    upgrade = _section(text.replace("### Upgrading", "## Upgrading").replace("### Moving", "## Moving"), "## Upgrading")
+    assert "systemctl --user restart pace-serve" in upgrade and "`pace init`" in upgrade
+    # the switch: the last /dash, then the address, then perhaps the deletion
+    switch = part[part.index("### Switching"):]
+    at = [switch.index(s) for s in ("`/dash`", "dashboard.url https://box.example-tailnet.ts.net:8443/", "delete")]
+    assert at == sorted(at)
+    assert set(re.findall(r"[\w.-]+\.ts\.net", text)) == {"box.example-tailnet.ts.net"}

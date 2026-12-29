@@ -110,6 +110,13 @@ def test_retry_hints_warn_about_non_idempotent_writes() -> None:
         assert "verify with the matching read" in HINTS[code], code
 
 
+def test_deferred_hint_covers_single_commands() -> None:
+    """Only a budgeted run continues by itself; any other command has to be repeated."""
+    from pace.envelope import HINTS
+    assert "the shared hourly or daily call limit is reached" in HINTS["deferred"]
+    assert "repeat any other command after the time given in the message" in HINTS["deferred"]
+
+
 def test_diary_in_schema() -> None:
     data = build_schema(None)
     entries = {c["name"]: c for c in data["commands"]}
@@ -232,8 +239,18 @@ def test_exportable_flags_and_export_block() -> None:
     assert not cmds["gear link"]["exportable"] and not cmds["diary show"]["exportable"]
     assert not any(c["exportable"] for c in cmds.values() if c.get("write") or c.get("local_write"))
     assert doc["export"]["max_calls_default"] == 60 and "--no-cache" in doc["export"]["refused_flags"]
+    assert doc["export"]["layout_sections"] == ["week", "weekly_chart", "plan", "health", "predictions", "activities"]
+    assert doc["export"]["layout_views"] == ["line", "bar", "table"]
+    assert "cached 10 minutes for activities of the last 48 hours, else one day" in cmds["activity show"]["help"]
 
 
 def test_exportable_static_names_exist() -> None:
     from pace.commands.schema import EXPORTABLE_STATIC
     assert EXPORTABLE_STATIC <= {c["name"] for c in build_schema(None)["commands"]}
+
+
+def test_serve_is_the_athletes_command() -> None:
+    [entry] = build_schema("serve")["commands"]
+    assert entry["name"] == "serve" and entry["flags"] == ["--port", "--user"] and entry["exportable"] is False
+    assert "never the coach" in entry["help"]
+    assert json.loads(runner.invoke(app, ["schema", "serve"]).stdout)["ok"]

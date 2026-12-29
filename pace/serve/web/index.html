@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training Load</title>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="page.css">
+<script src="d3.min.js" defer></script>
+<script src="outbox.js" defer></script>
+<script src="dash.js" defer></script>
+<script src="page.js" defer></script>
+<script src="views.js" defer></script>
+</head>
+<body>
+<div class="tl">
+  <header class="tl-head" id="summary">
+    <div class="tl-top">
+      <h1 class="tl-title">Training Load</h1>
+      <div class="tl-actions">
+        <button type="button" class="tl-btn" id="refresh-button">Refresh</button>
+        <button type="button" class="tl-prof" id="profile-button" aria-label="Coach settings" aria-expanded="false" aria-controls="settings">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg>
+        </button>
+      </div>
+    </div>
+    <p class="tl-lede" data-draw="lede" data-needs="load">-</p>
+    <p class="tl-small" id="as-of" hidden></p>
+  </header>
+
+  <div class="tl-messages" id="messages" role="status" hidden></div>
+  <section class="tl-messages" id="waiting" aria-label="Changes that wait on this phone" hidden></section>
+
+  <section class="tl-set" id="settings" hidden>
+    <h2>Coach settings</h2>
+    <form id="settings-form">
+      <div class="tl-row">
+        <label for="set-weight">Ask for my weight every</label>
+        <span><input type="number" id="set-weight" min="0" max="90" step="1" inputmode="numeric"> days</span>
+        <span class="tl-small">0 = never ask.</span>
+      </div>
+      <div class="tl-row">
+        <label for="set-gear">Confirm the shoes on each run</label>
+        <input type="checkbox" id="set-gear">
+      </div>
+      <div class="tl-row">
+        <label for="set-units">Units</label>
+        <select id="set-units">
+          <option value="metric">Metric (km, m, kg)</option>
+          <option value="imperial">Imperial (mi, ft, lb)</option>
+        </select>
+      </div>
+      <div class="tl-actions">
+        <button type="submit" class="tl-btn">Save</button>
+        <span class="tl-small" id="settings-invalid" hidden>Weight days must be a whole number from 0 to 90.</span>
+      </div>
+    </form>
+    <p class="tl-small" data-draw="settings-status">-</p>
+    <p class="tl-small">The coach follows these settings; they are kept on your computer.</p>
+  </section>
+
+  <div class="tl-controls" id="controls" data-needs="load">
+    <div class="tl-seg" role="group" aria-label="Metric">
+      <button type="button" data-metric="km" aria-pressed="true">Distance</button>
+      <button type="button" data-metric="elev_m" aria-pressed="false">Climb (D+)</button>
+      <button type="button" data-metric="hours" aria-pressed="false">Time</button>
+    </div>
+    <div class="tl-seg" role="group" aria-label="Sport">
+      <button type="button" data-sport="running" aria-pressed="true">Running</button>
+      <button type="button" data-sport="all" aria-pressed="false">All sports</button>
+    </div>
+  </div>
+
+  <div class="tl-parts" id="parts">
+    <div class="tl-sec" id="week" data-part="week" data-needs="load">
+      <div class="tl-cards">
+        <section class="tl-card" id="this-week">
+          <h3>This week</h3>
+          <div class="tl-big" data-draw="week-actual">-</div>
+          <div class="tl-small" data-draw="week-projected">-</div>
+        </section>
+        <section class="tl-card" id="last-week">
+          <h3>Last week</h3>
+          <div class="tl-big" data-draw="last-actual">-</div>
+          <div class="tl-small">Completed</div>
+        </section>
+        <section class="tl-card" id="next-session">
+          <h3>Next session</h3>
+          <div class="tl-big" data-draw="next-title">-</div>
+          <div class="tl-small" data-draw="next-detail">-</div>
+        </section>
+      </div>
+      <p class="tl-small" data-stale="load" hidden></p>
+    </div>
+
+    <section class="tl-chart-box" id="weekly-chart" data-part="weekly_chart" data-needs="load">
+      <h2>Weekly load and rolling 7 days</h2>
+      <div class="tl-legend">
+        <span class="tl-key"><span class="tl-sw" style="background: var(--tl-c0)"></span>Done</span>
+        <span class="tl-key"><span class="tl-sw" style="background: var(--tl-c0); opacity: 0.35"></span>Planned, still to do</span>
+        <span class="tl-key"><span class="tl-ln" style="border-color: var(--tl-c1)"></span>Rolling 7-day sum</span>
+      </div>
+      <div class="tl-chart" data-draw="chart">-</div>
+      <p class="tl-small" data-stale="load" hidden></p>
+    </section>
+
+    <section class="tl-sec" id="plan" data-part="plan" data-needs="plan">
+      <div class="tl-sec-head">
+        <h2 class="tl-h2" aria-live="polite">Plan, <span data-draw="plan-when">-</span></h2>
+        <span class="tl-nav">
+          <button type="button" class="tl-btn" data-week-step="-1" aria-label="Previous week"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button type="button" class="tl-btn" data-week-step="1" aria-label="Next week"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+        </span>
+      </div>
+      <div class="tl-legend">
+        <span class="tl-key"><span class="tl-sw" style="background: var(--tl-c0)"></span>Running</span>
+        <span class="tl-key"><span class="tl-sw" style="background: var(--tl-c1)"></span>Other sports</span>
+        <span class="tl-key">Lighter bar: easier session; darker: harder; dashed: not in the plan</span>
+      </div>
+      <p class="tl-small" id="plan-empty" hidden>No sessions in the plan from last week on.</p>
+      <div class="tl-plan" data-draw="plan-weeks">-</div>
+      <p class="tl-small" data-stale="plan plan_blocks" hidden></p>
+    </section>
+
+    <section class="tl-sec" id="health" data-part="health" data-needs="rhr weight race_predictions fitness_age">
+      <h2 class="tl-h2">Health</h2>
+      <div class="tl-cards">
+        <section class="tl-card" id="rhr-card" data-needs="rhr">
+          <h3>Resting HR</h3>
+          <div class="tl-big" data-draw="rhr-now">-</div>
+          <div class="tl-small">7-day mean <span data-draw="rhr-mean">-</span></div>
+          <p class="tl-small" data-stale="rhr" hidden></p>
+        </section>
+        <section class="tl-card" id="weight-card" data-needs="weight">
+          <h3>Weight</h3>
+          <div class="tl-big" data-draw="weight-now">-</div>
+          <div class="tl-small">On <span data-draw="weight-date">-</span></div>
+          <p class="tl-small" data-stale="weight" hidden></p>
+        </section>
+        <section class="tl-card" id="marathon-card" data-needs="race_predictions">
+          <h3>Marathon prediction</h3>
+          <div class="tl-big" data-draw="mara-now">-</div>
+          <div class="tl-small"><span data-draw="mara-change">-</span> vs 4 weeks before</div>
+          <p class="tl-small" data-stale="race_predictions" hidden></p>
+        </section>
+        <section class="tl-card" id="fitness-age-card" data-needs="fitness_age">
+          <h3>Fitness age</h3>
+          <div class="tl-big" data-draw="fa-now">-</div>
+          <div class="tl-small">Age <span data-draw="fa-age">-</span></div>
+          <p class="tl-small" data-stale="fitness_age" hidden></p>
+        </section>
+      </div>
+
+      <section class="tl-chart-sm" id="rhr-chart" data-needs="rhr">
+        <h3>Resting heart rate</h3>
+        <div class="tl-legend">
+          <span class="tl-key"><span class="tl-dot" style="background: var(--tl-c0)"></span>Each night</span>
+          <span class="tl-key"><span class="tl-ln" style="border-color: var(--tl-c1)"></span>7-day mean</span>
+        </div>
+        <div class="tl-chart" data-draw="rhr-chart">-</div>
+      </section>
+
+      <section class="tl-chart-sm" id="weight-chart" data-needs="weight">
+        <h3>Weight</h3>
+        <div class="tl-chart" data-draw="weight-chart">-</div>
+      </section>
+
+      <section class="tl-form tl-card" id="weigh-in">
+        <h3>Weigh in</h3>
+        <form id="weigh-form">
+          <label for="weigh-value">Weight</label>
+          <input type="number" id="weigh-value" step="any" inputmode="decimal">
+          <span data-draw="weigh-unit">-</span>
+          <label for="weigh-date">on</label>
+          <input type="date" id="weigh-date">
+          <button type="submit" class="tl-btn">Save to Garmin</button>
+        </form>
+        <p class="tl-small" id="weigh-hint">Enter a weight to see what will be sent.</p>
+        <p class="tl-small" id="weigh-preview-row" hidden>Will send: <span data-draw="weigh-preview">-</span></p>
+        <p class="tl-small" id="weigh-invalid" hidden>Enter a weight from 25 to 250 kg (55 to 551 lb) and a date in the last year, not in the future.</p>
+        <p class="tl-small" id="weigh-wait" hidden>Your settings have not loaded yet, so the unit is unknown. Try again in a moment, or reload the page.</p>
+        <div id="weigh-pending-row" data-draw="weigh-pending" hidden>-</div>
+      </section>
+    </section>
+
+    <section class="tl-sec" id="predictions" data-part="predictions" data-needs="race_predictions">
+      <h2 class="tl-h2">Garmin race predictions</h2>
+      <div class="tl-minis" data-draw="pred-minis">-</div>
+      <p class="tl-small" data-stale="race_predictions" hidden></p>
+    </section>
+
+    <section class="tl-sec" id="activities" data-part="activities" data-needs="activities">
+      <div class="tl-sec-head">
+        <h2 class="tl-h2">Recent activities</h2>
+        <span class="tl-nav">
+          <button type="button" class="tl-btn" data-scroll="-1" aria-label="Earlier in the list"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
+          <button type="button" class="tl-btn" data-scroll="1" aria-label="Later in the list"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg></button>
+        </span>
+      </div>
+      <p class="tl-sub">Set the shoe, RPE and feel of an activity here. Your computer writes each change to Garmin.</p>
+      <p class="tl-small" id="carousel-empty" hidden>No activities in the latest export.</p>
+      <div class="tl-carousel" data-draw="carousel" aria-label="Recent activities, newest first">-</div>
+      <p class="tl-small" data-stale="activities activity_effort shoe_activities shoes" hidden></p>
+    </section>
+  </div>
+
+  <template id="week-tpl">
+    <section class="tl-week">
+      <header class="tl-week-head">
+        <span class="tl-week-name"><span data-f="week_label"></span> · <span data-f="range_label"></span><span data-c="block-row"> · <span data-c="block"></span></span></span>
+        <span class="tl-small" data-c="totals-row"><span data-f="planned_label"></span> in the plan<span data-c="done-row">, <span data-f="done_label"></span> done</span></span>
+      </header>
+      <div class="tl-days"></div>
+    </section>
+  </template>
+  <template id="day-tpl">
+    <div class="tl-day">
+      <div class="tl-day-name" data-f="day_label"></div>
+      <div class="tl-day-items"></div>
+      <div class="tl-day-none" hidden>Nothing planned</div>
+    </div>
+  </template>
+  <template id="chip-tpl">
+    <div class="tl-chip">
+      <div class="tl-chip-title" data-f="title"></div>
+      <div class="tl-small" data-f="planned_label"></div>
+      <div class="tl-small" data-c="actual-row" hidden>Actual: <span data-f="actual_label"></span></div>
+      <div class="tl-badge" data-c="status"></div>
+    </div>
+  </template>
+  <template id="status-tpl">
+    <span data-status="done" class="tl-badge tl-st-ok">Done</span>
+    <span data-status="modified" class="tl-badge tl-st-ok">Done, changed</span>
+    <span data-status="missed" class="tl-badge tl-st-bad">Missed</span>
+    <span data-status="skipped" class="tl-badge tl-st-muted">Skipped</span>
+    <span data-status="unconfirmed" class="tl-badge tl-st-muted">Not confirmed yet</span>
+    <span data-status="unplanned" class="tl-badge tl-st-muted">Not in the plan</span>
+  </template>
+
+  <template id="act-tpl">
+    <article class="tl-act">
+      <div class="tl-small"><span data-f="date_label"></span> · <span data-f="type_label"></span></div>
+      <h3 class="tl-act-name" data-f="name"></h3>
+      <dl class="tl-stats">
+        <div><dt>Distance</dt><dd data-f="distance_label"></dd></div>
+        <div><dt>Time</dt><dd data-f="time_label"></dd></div>
+        <div><dt>Pace</dt><dd data-f="pace_label"></dd></div>
+        <div><dt>Avg HR</dt><dd data-f="hr_label"></dd></div>
+        <div><dt>Climb</dt><dd data-f="elev_label"></dd></div>
+        <div><dt>Shoe</dt><dd data-f="shoe_label"></dd></div>
+      </dl>
+      <div class="tl-ctrls">
+        <label data-c="shoe-row">Set shoe <select data-c="shoe"><option value="">Choose a shoe</option></select></label>
+        <label>RPE <select data-c="rpe"><option value="">Not set</option><option value="1">1 Very easy</option><option value="2">2 Easy</option><option value="3">3 Moderate</option><option value="4">4 Somewhat hard</option><option value="5">5 Hard</option><option value="6">6 Harder</option><option value="7">7 Very hard</option><option value="8">8 Very, very hard</option><option value="9">9 Near max</option><option value="10">10 Max</option></select></label>
+        <label>Feel <select data-c="feel"><option value="">Not set</option><option value="very-weak">Very weak</option><option value="weak">Weak</option><option value="normal">Normal</option><option value="strong">Strong</option><option value="very-strong">Very strong</option></select></label>
+      </div>
+      <p class="tl-small" data-c="preview-row" hidden>Will send: <span data-c="preview"></span></p>
+      <button type="button" class="tl-btn" data-c="send" disabled>Save to Garmin</button>
+      <div data-c="states"></div>
+    </article>
+  </template>
+
+  <template id="pred-tpl">
+    <div class="tl-mini">
+      <div class="tl-mini-name" data-f="label"></div>
+      <div class="tl-mini-time" data-f="time_label"></div>
+      <div class="tl-small" data-c="change-row"><span data-f="change_label"></span> vs 4 weeks before</div>
+      <div class="tl-small" data-c="nochange-row">No prediction 4 weeks before to compare</div>
+      <div data-c="spark"></div>
+    </div>
+  </template>
+
+  <details class="tl-foot" id="notes">
+    <summary>How these numbers are made</summary>
+    <p>Bars are calendar weeks, Monday to Sunday. The current week stacks what is done and what the plan still holds; later weeks show planned sessions only.</p>
+    <p>The line is the sum of the 7 days ending on each day, so on a Sunday it equals that week's bar. After today it adds the planned sessions and is drawn dashed.</p>
+    <p>Climb comes from the watch's GPS altitude, which overstates it on flat routes.</p>
+    <p>Resting HR, weight, race predictions, fitness age and activities come from Garmin. Your computer refreshes them every hour while it is on, and when you open this page. Race predictions and fitness age are Garmin's own estimates.</p>
+    <p>Shoe, RPE, feel and weigh-in changes made here go to your computer, which writes them to Garmin. Each one shows where it is until these numbers include it.</p>
+  </details>
+</div>
+</body>
+</html>

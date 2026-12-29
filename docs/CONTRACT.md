@@ -5,6 +5,7 @@
 - stdout: exactly one compact JSON document (no indent) followed by a newline.
 - stderr: empty unless `--verbose`, which logs fetch/cache events one per line.
 - No progress bars, no colour, no ANSI.
+- Exception: `pace serve` runs until a signal ends it, logs to stderr and prints nothing on stdout (Dashboard server below).
 
 ### Success envelope
 
@@ -52,7 +53,7 @@
 | `endpoint_unavailable` | 1 | 400 on a read, 403 (feature not enabled for account) |
 | `rejected` | 1 | 4xx on a write other than 401/403/404/408/429: Garmin refused the payload, and `message` carries its reason (e.g. "Gear's start date must be before activity's start date") |
 | `network` | 1 | connection failure or timeout, 408, 5xx (also when garth's own retries on them run out) |
-| `deferred` | 1 | only inside `pace export` or `pace requests apply`, when the run's call or time budget ran out or an earlier call ended it (Garmin throttled or did not answer); nothing was sent to Garmin |
+| `deferred` | 1 | in any command, when the shared hourly or daily call limit is reached (see Rate limits and cost); in a run with a budget (`pace export`, `pace requests apply`, `pace sync run`), also when its call or time budget ran out or an earlier call ended it (Garmin throttled or did not answer); nothing was sent to Garmin |
 | `internal` | 1 | anything else |
 | `internal` | 130 | aborted by user (Ctrl-C) |
 
@@ -127,7 +128,7 @@ The details payload carries no `*GMT` / `*Local` pair, so that local time is the
 
 Every command entry in `pace schema` carries `exportable`, and the top-level `export` block lists the flags a dashboard recipe may never use (`refused_flags`).
 
-Garmin is called through one process-wide limiter, and `pace schema` publishes its numbers under `data.limits`:
+Garmin is called through one limiter, shared by every pace process on the same data directory, and `pace schema` publishes its numbers under `data.limits`:
 
 | limit | value | meaning |
 |---|---|---|
@@ -137,9 +138,17 @@ Garmin is called through one process-wide limiter, and `pace schema` publishes i
 | `max_days` | 366 | longer `--from`/`--to`/`--days` ranges are `bad_args` |
 | `cold_cache_seconds_per_day` | 6 | wall time per uncached day (`60 / calls_per_minute`) |
 
-A date-keyed command issues one Garmin call per day, so a cold range costs roughly `days x 6 s`: `--days 7` about 40 s, `--days 30` about 3 minutes, the 366-day maximum about 37 minutes.
+A date-keyed command issues one Garmin call per day, so a cold range costs roughly `days x 6 s`: `--days 7` about 40 s, `--days 30` about 3 minutes.
 A warm cache costs nothing; TTLs are today `spec.ttl` (5 min wellness, 1 h training, 1 day static), yesterday 1 day, older 7 days.
 Prefer a narrow range, and expect `--days 30` to sit there for minutes rather than to fail.
+
+The limiter keeps the times of the last day's calls in the `calls` table of the cache database, so commands that run at the same time or one after the other count together.
+`pace cache clear` keeps that table.
+When the database cannot be used, the process counts only its own calls (logged with `--verbose`).
+A call waits for the minimum gap and the one-minute cap.
+When it would have to wait more than 90 s, because the hourly or daily cap is reached, it is not sent and comes back at once as `deferred`, with a message such as `Not sent: the limit of 100 calls an hour is reached; free again in 31 min`.
+In a date-keyed command the days not read are `{"date", "error"}` items; the days read are cached, so repeating the command later continues from there.
+A cold range of more than 100 days always ends this way.
 
 `pace export` runs several commands in one process under a budget: a cap on Garmin calls, checked under the limiter lock so a gathered fan-out is counted call by call, and a deadline that includes the limiter's waits.
 A call that would exceed either is not sent and comes back as `deferred`; this includes a call that was waiting for a concurrency slot when the budget ended.
@@ -187,6 +196,9 @@ Feel labels match case-insensitively and accept `_` for `-`.
 
 `gear link ACTIVITY_ID GEAR_UUID` adds one gear item to an activity and `gear unlink` removes one; `GEAR_UUID` is the 32-hex `uuid` from `gear list` (case-insensitive).
 To change shoes, link the new item first, then unlink the old one: Garmin keeps every linked item, so a failed link never leaves the activity without gear.
+`activity show ID` is cached one day, and 10 minutes while the activity started less than 48 hours ago, so an RPE or feel entered later on the watch shows up soon; `plan status`, the activity chart and `requests apply` share that entry.
+`gear activities` is cached 6 hours (`cache_ttl_overrides` can change it).
+Garmin links the default shoe to a new activity by itself, so `activity list` without a date range drops the cached `gear activities` lists when it fetches and its newest activity is not in the list it had stored, or it had none.
 `activity gear ID` reads an activity's gear (cached 5 minutes, since gear changed in the Garmin app cannot be invalidated by `pace`).
 To review gear across many activities, do not call `activity gear` once per activity (10 calls a minute): `gear list`, then `gear activities UUID` once per item, then `activity list` for the range; an activity in no item's list has no gear.
 There is no `--yes` flag anywhere in the CLI: a write either runs (given no `--dry-run`) or it doesn't.
@@ -289,7 +301,7 @@ Values are non-empty text, with these rules:
 - `checkin.gear`: `true` or `false`, case-insensitive, stored as a JSON boolean; `false` when unset (`diary.checkin_gear_default`).
 - `units`: `metric` or `imperial`, case-insensitive, stored lowercase (`diary.units_values`); display only, the CLI stays SI.
 - `checkin.last`: `now` or an ISO datetime, stored as a local-offset ISO datetime to the second.
-- `dashboard.url`: must start with `https://claude.ai/`.
+- `dashboard.url`: starts with `https://claude.ai/`, or is `https://HOST.TAILNET.ts.net[:PORT][/...]`, the address of `pace serve` over Tailscale.
 `checkin.weight_days`, `checkin.gear` and `units` are the coach settings (`diary.settings_keys`).
 Dotted keys are stored nested (`event.name` under `event`).
 Setting or unsetting any key except `checkin.*`, `dashboard.*` and `units` stamps `profile.updated` with today's date.
@@ -398,9 +410,11 @@ An unmatched session keeps a stored `done` or `skipped`; otherwise `rest` for in
 Planned sums every session in the range except `skipped` and intensity `rest`; actual sums every activity in the range, matched or not, by sport family.
 `intensity_planned_s` is the planned seconds per intensity over the same sessions, and `intensity_missing` counts those without a duration target.
 
-RPE and feel are read with `get_activity` for every activity in the range: one Garmin call per activity, cached one day under the same key as `activity show`, so a long range is slow and counts against the rate limit.
+RPE and feel are read with `get_activity` for every activity in the range: one Garmin call per activity, cached under the same key and for the same time as `activity show`, so a long range is slow and counts against the rate limit.
 `--no-effort` skips them and leaves `rpe` and `feel` null.
-An activity whose `get_activity` call fails also gets `rpe` and `feel` null; the command still succeeds.
+An activity whose `get_activity` call fails also gets `rpe` and `feel` null; the command still succeeds, and `data.effort_error` is `{"code", "message"}` of the first failure (absent when none failed).
+With `effort_error`, a null `rpe` or `feel` does not mean that the value is missing on Garmin.
+The reads go on after a failure, `deferred` included, so activities whose detail is cached keep their values.
 
 ### Push and unpush
 
@@ -435,6 +449,7 @@ The envelope is `ok: false` with the first error only when every session failed 
 If the session vanished from the file during the push (`not_found`, hint `pace plan show`), or saving after a landed upload failed, the result is an error whose `garmin` carries the landed ids and whose hint names the `pace workout delete` call that cleans up.
 If only the save after the schedule failed, the workout id is already recorded and the hint says to push again, which replaces it.
 Any error outside the Garmin calls, such as an unreadable `plan.json`, fails that session only; the results already collected are kept.
+When the upload of a re-push fails, the old workout is already deleted: whatever the code, the hint also says so and to push the session again, and that push needs no `--force`.
 A `network` or `internal` error on the upload is ambiguous, so its hint says to look for the `pace: <name>` workout in `pace workout list` before retrying; an upload response without `workoutId`, or a schedule response without `workoutScheduleId`, is an `internal` error.
 
 `--dry-run` takes no lock, makes no network call and changes no file; `data.dry_run` is true and each result lists the steps it would run with their exact payloads (the schedule path shows `{workout_id}` for the id the upload would return).
@@ -541,7 +556,7 @@ Kinds so far:
   A range cut by explicit flags shows partial edge weeks, only the days inside it; sessions without a `duration_s` are counted per week and noted on the bar.
   `summary = {"sport", "weeks": [{"week", "start", "zones_s": [z1..z5], "planned_s": {easy, moderate, hard}, "planned_missing", "low_share"}], "empty"}`; `low_share` is the fraction of zone time in zones 1-2 (null when no zone time).
 - `activity ID`: pace (running family, min/km, faster is up, samples under 0.5 m/s dropped) or speed (other sports, km/h), heart rate on a second axis and elevation below, all over distance.
-  Takes no flags; it reads `get_activity_details` and `get_activity` (type, name, summary), both cached for a day.
+  Takes no flags; it reads `get_activity_details` and `get_activity` (type, name, summary), cached for a day (`get_activity` of an activity of the last 48 hours for 10 minutes, as in `activity show`).
   The details use the finest bucket of the `pace activity details` ladder that gives at most 300 points (raw samples when there are that few or fewer).
   The title is the activity name (else "Activity") and its local date, never the id.
   `range` is the day of the activity, `from` = `to`.
@@ -593,6 +608,7 @@ Partial estimates are skipped by `due`.
 The race and training-effect rules look only at runs after the last complete estimate; the run before it serves the break rule alone.
 If no run exists in the 56 days before the estimate, a break longer than that which straddles the estimate is not detected.
 When the list read fails (not `auth_required`), `due` is null and `due_error` says why; the rest of `data` is returned.
+When the watch zones read fails (not `auth_required`), `garmin` and `in_sync` are null and `garmin_error` says why, with the code, such as `watch zones unreadable (deferred): ...`; it is absent otherwise.
 The latest field test being 84 days old or more makes a retest due even when the threshold has no current record.
 
 ### `zones estimate`
@@ -610,7 +626,7 @@ When the mark was already set before the estimate (and no `--retry-h4`), H4 is `
 Budget: `--max-calls` is a hard cap on every Garmin call of the run, the 2x extension included.
 Each picked run costs one `get_activity` and one `get_activity_details`, a FIT download one call, and the activity list, personal records and sleep stats a few more; cache hits are free.
 At the cap the remaining reads are not made: they are listed in `deferred` (`{"kind", "id"?, "error"?}`; a FIT read that failed also carries `detail`, its error message, and `hint` when the error has one), the methods run on what was read and the estimate is logged with `partial: true`.
-A `rate_limited` or `network` error stops further calls the same way (the entry carries `error`).
+A `rate_limited`, `network` or `deferred` (the shared call limit) error stops further calls the same way (the entry carries `error`).
 Other `internal` errors on a FIT download defer that one read; nothing is remembered about the run.
 A FIT file that keeps failing with such a non-parse error therefore keeps every estimate partial until the download succeeds (a known trade-off).
 Reads of runs older than one day are cached for 60 days under their own keys, so rerunning a capped or interrupted estimate continues from the cache.
@@ -696,13 +712,16 @@ Refusals, all before any write: `bad_args` without a current LT1 and LT2 record 
 
 The recipe is `$PACE_HOME/dashboard/recipe.json`, or the file given with `--recipe`.
 When the default file does not exist, the built-in default recipe runs.
+It exports `load`, `rhr`, `weight`, `race_predictions`, `fitness_age`, `activities`, `shoes`, `shoe_activities`, `activity_effort`, `plan` (`plan status` from 7 days back to 35 ahead, without effort: rows `date`, `sessions`, `unplanned`) and `plan_blocks` (the plan's blocks: `id`, `name`, `phase`, `start`, `end`, `focus`).
+`activities` runs before `shoes` and `shoe_activities`, so a shoe list that a new activity drops is read again in the same export.
 A missing `--recipe` file, a file that is not valid JSON, and a recipe that breaks any rule below are `bad_args`, and nothing is written.
 
 The default recipe's measured cost: a cold run (empty cache) made 50 Garmin calls in 261 s with 7 shoes, and an immediate second run made 0 calls in about 1 s.
-On later refreshes the cost is driven by `activity show` (cached one day, one call per activity) and `gear activities` (cached 5 minutes, one call per shoe; raise it with `cache_ttl_overrides` for `gear.activities` in `config.toml`).
+That was measured before the `plan` datasets were added; `plan status` costs one more call (the activity list of its range).
+On later refreshes the cost is driven by `activity show` (one call per activity, cached one day, or 10 minutes for one of the last 48 hours) and `gear activities` (one call per shoe, cached 6 hours and dropped when `activity list` sees a new activity; change the time with `cache_ttl_overrides` for `gear.activities` in `config.toml`).
 Today's `race_predictions` row can have null times until Garmin computes it, so a page shows the latest row with values.
 
-A recipe is `{"version": 1, "datasets": [...]}` with 1 to 50 datasets; unknown keys are refused at both levels.
+A recipe is `{"version": 1, "datasets": [...]}` with 1 to 50 datasets and an optional `layout` (below); unknown keys are refused at both levels.
 
 | key | required | meaning |
 |---|---|---|
@@ -721,7 +740,18 @@ Only exportable commands run: the registry reads and a fixed list of hand-writte
 Writes, commands that write local stores or files (`zones estimate`, `chart`, `activity export`), `diary` commands and every command not on the list are refused.
 The flags listed in `export.refused_flags` of `pace schema` (`--export`, `--out`, `--out-dir`, `--save`, `--no-cache`, `--help`) are refused in `argv`, alone or as `--flag=value`, even on an exportable command.
 
-`--check` validates the recipe, each `argv` included against its command's own parser (placeholders parsed as `0`), without network calls, and writes nothing: `data = {"recipe", "datasets": [ids], "valid": true}`.
+`layout` is an ordered list of what the dashboard page shows, 1 to 20 items.
+Without it the page shows its built-in sections in their own order.
+An item is one of two things:
+
+- The name of a built-in section, each at most once: `week`, `weekly_chart`, `plan`, `health`, `predictions`, `activities` (`export.layout_sections` in `pace schema`).
+- A view of one dataset of the recipe: `{"title", "dataset", "view", ...}` with `title` of 1 to 80 characters, `dataset` a dataset id and `view` one of `line`, `bar`, `table` (`export.layout_views`).
+  `line` and `bar` also take exactly `x` (a column) and `y` (a list of 1 to 4 columns); `table` takes exactly `columns` (a list of 1 to 8 columns).
+  A column is one of that dataset's `columns` or, for a `foreach` dataset, `parent.<column>` of one of its placeholders.
+
+A broken `layout` rule is `bad_args` with a `recipe: layout[i]: ...` message (`recipe: layout: ...` for the list itself).
+
+`--check` validates the recipe, `layout` included and each `argv` included against its command's own parser (placeholders parsed as `0`), without network calls, and writes nothing: `data = {"recipe", "datasets": [ids], "valid": true}`.
 `--init` writes the default recipe to `--recipe` or the default path, for editing, and returns `data = {"path", "datasets": n}`; it is `bad_args` when the file exists or with `--check`.
 
 ### Running
@@ -739,6 +769,9 @@ A `foreach` dataset reads its parent's rows as this run wrote them, stale ones i
 A parent row whose placeholder values were already run in that dataset is skipped, so each value runs once.
 A parent value that is null, or whose text starts with `-` (it could be read as a flag), is not run and is recorded as a `bad_args` error of that child.
 Ctrl-C stops the run with the `internal` "Aborted by user." envelope and exit 130, and writes no bundle.
+Only one export writes a bundle file at a time, from reading the previous bundle to writing the new one, so an older export cannot overwrite a newer one.
+Another export of the same file waits up to 60 s and then fails with `internal`, its message saying the file is busy; `--check` and `--init` do not wait.
+The lock is the file `<bundle>.lock` next to the bundle, which is never deleted.
 
 What a refresh costs depends on the cache lifetimes: a `foreach` over N rows costs up to N calls each time those entries expire, and a cold first run costs the most.
 `--every`, `foreach.limit` and the budget keep a recipe's cost bounded; the summary reports the calls per dataset.
@@ -758,8 +791,9 @@ The bundle is written to `--out` (default `$PACE_HOME/dashboard/bundle.json`), r
 ```
 
 `Recipe` is `default`, or the recipe path with the home directory written as `~`.
-A section's `meta` holds `command` (the command and `argv` as in the recipe), `generated` (when the dataset ran, or the previous bundle's time when its rows were kept), `columns`, `rows` (the count), `calls` (Garmin calls it made), `cache_oldest_age_s` (from the envelope's `cache`, null without one), `stale`, `reason` (`deferred` or `error`, null when fresh), `error` (`{"code"}` or null), `day_errors` and `errors`.
+A section's `meta` holds `command` (the command and `argv` as in the recipe), `generated` (when the dataset ran, or the previous bundle's time when rows were kept after a failure, see Failures), `columns`, `rows` (the count), `calls` (Garmin calls it made), `cache_oldest_age_s` (from the envelope's `cache`, null without one), `stale`, `reason` (`deferred` or `error`, null when fresh), `error` (`{"code"}` or null), `day_errors` and `errors`.
 Rows of a `foreach` dataset also carry `parent.<column>` for each placeholder column.
+The bundle has a top-level `layout`, copied from the recipe, only when the recipe has one.
 Everyone who can open the dashboard can read the bundle, so it carries error codes only; the messages are in the envelope.
 
 ### Failures
@@ -772,9 +806,12 @@ A date-keyed command that fetches one day per call returns `{"date", "error"}` i
 Each failed day is replaced by the previous section's row with the same date in the column mapped from the path `date`, or dropped when there is none or no column maps `date`; it counts in `day_errors`, and the section is not stale.
 A `foreach` child that fails is recorded in `meta.errors` as `{"parent": {"<placeholder column>": value}, "code"}`, the previous rows with the same `parent.<column>` values are kept, and the other children still run.
 A `foreach` dataset whose parent section is stale with no rows does not run; it keeps its previous rows (same column rule) with `stale: true`, `reason: "error"` and the parent's error code, and the summary carries the parent's message.
+A section that is not stale can still hold old rows, from a failed day or `foreach` child.
+When one of those failed with `network`, `rate_limited` or `deferred` and there is a usable previous section, the section keeps the previous `generated`.
+Other codes do not hold the time back, or one deleted shoe would freeze it for good.
 `auth_required` stops the export, whether a whole command, a `foreach` child or a single failed day returns it: no bundle is written, the previous one stays, and the envelope carries the error.
 A missing, unreadable or non-object previous bundle counts as none; sections whose ids left the recipe are dropped.
-Commands that catch per-item errors themselves (`plan status` effort, the due check of `zones show`) return nulls for a deferred item, with no `stale` flag.
+Commands that catch per-item errors themselves (`plan status` effort, the due check of `zones show`) return nulls for a deferred item, with no `stale` flag; the command's own output names the failure in `effort_error`, `due_error` or `garmin_error`.
 
 ### Summary
 
@@ -786,6 +823,7 @@ Commands that catch per-item errors themselves (`plan status` effort, the due ch
 
 `pace requests apply FILE [--dry-run]` applies the requests the athlete made on the dashboard page.
 The page stores one document per press in the store collection `data/requests/pending`; the coach lists them and passes them as a JSON list of `{"id", "version", "at", "op", "params"}` (FILE, or `-` for stdin).
+Presses made on the page of `pace serve` never reach that store: the server saves them (Waiting requests) and runs this command itself, without `version`.
 Values come from a browser, so every one is checked in code before any Garmin call, and they reach the write functions as typed arguments, never through a shell.
 `pace schema` -> `requests` has the limits below as data.
 
@@ -832,18 +870,149 @@ A request whose `id` and `hash` the log holds as `applied` is reported `applied`
 | status | when | the coach |
 |---|---|---|
 | `applied` | done, or nothing to write: shoe already set, weigh-in already there, already applied, or a duplicate of an earlier `weight.add` with the same values in this run | deletes the document |
-| `refused` | a check failed; Garmin answered `rejected` or `not_found`; the third counted failure ("gave up after 3 attempts"); or a failure 7 or more days after the request's first one ("gave up: failing since ...") | deletes the document and tells the athlete the reason |
+| `refused` | a check failed; Garmin answered `rejected` or `not_found`; the third counted failure, at least 6 hours after the second ("gave up after 3 attempts"); or a failure after 7 days of failing ("gave up: failing since ...") | deletes the document and tells the athlete the reason |
 | `failed` | `network`, `rate_limited`, `endpoint_unavailable`, `internal` or `deferred`, or not attempted (below) | keeps the document for the next run |
 | `planned` | only with `--dry-run`: the writes in `did` would run | nothing |
 
 A failure counts toward the three attempts unless Garmin throttled (`rate_limited`) or did not answer (`network` with no HTTP status), or the call was not sent (`deferred`, which is not logged).
+It also counts only when it comes at least 6 hours after the request's previous counted failure, so retries during one Garmin outage are one attempt; every failure is logged all the same, and one logged without a readable time counts.
 `endpoint_unavailable` (a 403, or a 400 on a read) counts like a 5xx instead of refusing at once, because Garmin's edge sometimes answers a passing 403.
-A request that fails 7 or more days (host local dates) after its first logged failure is refused, whatever its failures were, so a request Garmin never answers cannot hold up the requests behind it for good.
+A request that has kept failing for 7 days (host local dates) is refused at its next failure, whatever its failures were, so a request Garmin never answers cannot hold up the requests behind it for good.
+When more than 48 hours lie between two of its logged failures in a row, or between the last one and the present one, the 7 days start again at the later one: the computer was off, and nothing was tried.
+Where `requests apply` runs less often than that, only the counted attempts end a request.
+Setting the clock back does not start the days again, and the counted attempts stay as they are.
 After a request fails, later requests in the same run for the same target (the activity's shoe, its RPE, its feel, or the weigh-in date) are `failed` "not attempted" and not logged, so an older press never lands after a newer one.
 `did` keeps the writes that landed before a failure: a `shoe.set` whose unlink failed lists its link, and its retry only unlinks.
 An unexpected error inside one request makes it `failed` with `internal`; the other requests still run.
 
 `--dry-run` reads the log without taking its lock, makes the reads of the checks, and writes nothing to Garmin or to the log.
+
+### Waiting requests
+
+`pace requests list` reads `$PACE_HOME/dashboard/requests-pending.json`, the requests the local dashboard server saved on this computer.
+It needs no Garmin login, makes no network call and writes nothing.
+`data` is `{"waiting", "outcomes"}`, two empty lists when there is no file.
+
+| list | item | order |
+|---|---|---|
+| `waiting` | `{"id", "at", "op", "params"}`, at most 200: checked, not applied yet | as received |
+| `outcomes` | the same keys plus `status` (`applied` or `refused`), `reason` and `time` (ISO, UTC), the newest 50 | oldest first |
+
+`at` is null when the page sent no usable time.
+In an outcome refused by the first check, `op` is null when it is not one of the three, and `params` is `{}` when it could not be kept.
+A `failed` result of `requests apply` leaves its request in `waiting`.
+A damaged file is `internal`, and pace never overwrites it.
+
+## Dashboard server
+
+`pace serve [--port 8788] [--user LOGIN]...` serves the dashboard page for the athlete folder it starts in.
+It listens on `127.0.0.1` only; `tailscale serve` gives the athlete's devices an HTTPS address for it.
+The athlete runs it, never the coach.
+It starts without a Garmin login: the page then shows the error and the command to run.
+
+A failure to start prints the usual error envelope on stdout: a port that cannot be used or a bad option is `bad_args`, and no job has started then.
+SIGTERM, SIGHUP and Ctrl-C end the running job and exit 0, with nothing on stdout.
+stderr gets one line per request, `METHOD path status`, never a body, a header value or a login; an unexpected error adds its traceback.
+The 200 and 304 answers of `GET /api/state` and `GET /api/bundle`, which the page asks for all the time, are not logged.
+
+### Access
+
+These are checked before anything else, for every method and path, and a request that fails one gets 403:
+- `Host`, without its port, is `localhost`, `127.0.0.1` or a name under `ts.net`.
+  A `ts.net` name with the port `pace serve` itself listens on is refused: Tailscale Serve sends its own port or none, so this is a browser on this computer that a forged DNS answer sent here, and its page could make up the login.
+  The port of `tailscale serve --https=` must therefore be another number than `--port`; 8443 is.
+- `Tailscale-User-Login` is set, and is one of the `--user` logins when any is given.
+  Only a direct request from this computer needs none: `Host` is local and no header starts with `X-Forwarded-` or `Tailscale-`.
+- A `POST` has `Content-Type: application/json`, an `Origin` with the host and port of `Host`, and no `Transfer-Encoding`.
+- `Host`, `Origin`, `Content-Type`, `Content-Length` and `Tailscale-User-Login` come at most once, and no header line is malformed.
+
+Tailscale sets `Tailscale-User-Login` for users of the tailnet and removes a copy the caller sent; it is absent for Funnel and for tagged devices, so both are refused.
+
+Only the HTTP and HTTPS modes of Tailscale Serve set it: behind a TCP forward a caller who sends a local `Host` looks like this computer, so it must never be used.
+
+### Jobs
+
+One worker runs one step at a time, each as a `pace` subprocess in the server's directory and environment: `requests apply` (at most 5 minutes), `sync run` (5) and `export` (10).
+A waiting press goes before a queued sync or export.
+- After a press is saved, and at the start of the server: `requests apply` when something waits, then `export` when something was applied.
+- A refresh: `requests apply` when something waits, `sync run`, `export`.
+  It runs an hour after the last one was asked for, by the wall clock, so right after a computer that slept longer wakes, and on `POST /api/refresh`.
+  After a step that could not reach Garmin the next one comes sooner: after 10 minutes, doubling up to an hour while that goes on.
+- After a restart the time of the bundle file counts as the last refresh.
+
+A "busy" error is not shown, and the step runs again with the next refresh (the apply also with the next press).
+`dashboard.url` plays no part: the server applies only the presses made on its own page.
+Run one server per athlete folder.
+
+### Routes
+
+| Route | Answer |
+|---|---|
+| `GET /` and the page's files | the file; any other path is 404. `sw.js` gets its version filled in for each request, a hash of all the page's files; it is 503 while one of them is missing or `web/` holds an unknown `.html`, `.js`, `.css`, `.json` or `.png` file (updated under a running server) |
+| `GET /api/state` | `{"settings", "waiting", "outcomes", "bundle", "storage_error", "running", "last_refresh", "errors"}` |
+| `GET /api/bundle` | the bundle file with an `ETag`, gzipped when accepted; 304 when `If-None-Match` holds the tag, 404 when there is no bundle yet |
+| `POST /api/requests` | a JSON list of `{"id", "at", "op", "params"}` -> `{"results": [{"id", "status", "reason"}]}`, status `waiting`, `applied` or `refused`; the waiting ones are saved, and applied next |
+| `POST /api/settings` | `{"id", "at", "weight_days"?, "gear"?, "units"?}` -> `{"settings"}`, written to the diary; an `id` seen before changes nothing |
+| `POST /api/refresh` | `{}` or `{"if_older_than_s": N}` -> `{"started"}`, false when the last refresh was asked for less than N seconds ago |
+
+In the state, `settings` is `{"weight_days", "gear", "units"}`, `waiting` and `outcomes` are the lists of Waiting requests above, and `bundle` is the bundle's `ETag` or null.
+`running` is the step under way (`apply`, `sync`, `export`) or null, `last_refresh` is when the last refresh was asked for (ISO, UTC) or null, and `errors` lists `{"step", "code", "message", "hint"}`.
+When a run of `requests apply` leaves requests `failed`, `errors` has one `apply` row with the code and reason of the first one that Garmin or an error failed (not a "not attempted" or `deferred` one), until a run without such a failure.
+An `export` error of the same problem is left out next to it: the same code, and the same reason unless the code is `network` or `rate_limited`.
+The page shows errors with the same message and command once.
+A damaged waiting file or diary puts its message in `storage_error` and leaves its part empty or at the defaults.
+
+Errors are plain text:
+
+| status | when |
+|---|---|
+| 400 | bad JSON or a wrong shape, an invalid setting, a missing or invalid `Content-Length`: sending it again does not help |
+| 405 | another method |
+| 413 | a body over 64 KB |
+| 500 | an unexpected error on a read |
+| 503 | not saved for now (a busy or damaged file, a full disk): send it again later |
+
+A `POST` answers 200 only after its change is saved on disk.
+
+What the page sends, and when it may forget it:
+- Each press and each settings change gets its own `id` (`crypto.randomUUID()`) and `at` (ISO, with a timezone) once, and keeps both when it is sent again.
+- One `POST /api/requests` carries at most 50 presses, oldest first; settings changes go one at a time.
+  Presses and settings changes do not wait for each other: when one kind fails, the other still goes.
+- A press leaves the phone only on its own result: its `id` in `results` with status `waiting`, `applied` or `refused`.
+  Any other answer (400, 403, 404, 413, 503, a 200 without that result) and a network error keep it, and the page shows that it waits on this phone.
+- A settings change leaves the phone on 200, and on 400, whose text the page shows as the reason; anything else keeps it.
+- An applied request is drawn on top of the bundle until the section that shows it is newer: `activity_effort` for `effort.set`, `shoe_activities` for `shoe.set`, `weight` for `weight.add`.
+  Newer means `generated` strictly later than the outcome's `time`, both read as times, the section not `stale` and without an error for that activity or shoe.
+  A section the recipe leaves out has nothing to wait for.
+- A refused request shows its reason for 7 days, or until a later one changes the same thing: the shoe, the RPE or the feel of that activity, or the weight of that day.
+
+What waits on the phone is in the browser's IndexedDB, which the page and its service worker share:
+- A press is stored before it is sent, and "Waiting on this phone" shows only once it is stored.
+  When it cannot be stored, the page keeps it in memory, sends it at once, and says that it is lost if the page closes first.
+- The page sends when it opens, comes back to the front or gets the network back, right after a press, and while it polls.
+  Background Sync (tag `outbox`) lets the service worker send with the page closed: Chrome tries three times within about 20 minutes, and after that the change waits for the next open.
+- Page and worker take the same Web Lock for each kind around a send.
+  A lock is waited for only as long as one send may take, so an `id` can still arrive twice at once, and the server must take it once.
+- A settings change is sent only after the one before it was answered.
+  The reason of a refused one is stored for the page, whoever sent it.
+- The page lists what waits while the computer does not take it, each with its time and a `Discard` button.
+  A discarded change that was being sent at that moment may have arrived: the page says so until the computer's state tells.
+- When the browser cannot read its storage, the page goes on with the rows it last knew and those it stored since, and takes none of them as sent.
+- A stored row that this version of the page cannot send is listed and kept until the athlete discards it.
+
+The page draws its copies of the last state and bundle at once, then asks the computer; without an answer in 3 s it shows "Offline, data as of ...", and after an error answer "No new data, data as of ..." with the reason.
+Until the next good answer it shows no error, running job or storage problem of the old state, and a change that waits on the phone is shown as such, whatever that state says about it.
+The service worker answers the page's own files from its copy and never answers `/api/`.
+A new version is copied completely or not at all, and then reloads an open page once, as soon as no form has unsaved input, hidden or not.
+When the browser holds a new version back, the page asks it up to 5 times to take over and then reloads once under the same conditions; if the version still waits, the page takes it at a later open.
+When that version takes over, the page may reload once more.
+Unsaved input is a typed weight or a changed date of the weigh-in, an open settings form that was changed, and a choice on a card that differs from what the card holds.
+The copies hold training and health data; clearing the site's data in the browser removes them, and with them what still waits.
+
+The page asks for the state every 3 s while something waits or runs, and in the first minute after it opens without an answer, else every 60 s, and only while it is visible; it loads the bundle again when `bundle` changes.
+"Data as of" on the page is the oldest `generated` of the bundle's sections, never `last_refresh`; a stale section without rows does not count.
+
+`/api/` answers are `Cache-Control: no-store`, the rest `no-cache`, and every answer has a content security policy that lets the page load from and talk to this server only.
 
 ## Keeping this file honest
 

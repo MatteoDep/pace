@@ -1,6 +1,49 @@
 # Dashboard
 
-The training load dashboard is one claude.ai artifact made from the Data type; its URL is the profile's `dashboard.url` (`pace diary show`).
+## Which page
+
+The profile's `dashboard.url` (`pace diary show`) decides; a folder uses one page, never both.
+
+| `dashboard.url` | Who applies the presses and refreshes |
+|---|---|
+| `https://claude.ai/...` | you and `/dash`: every section from "The claude.ai page" on |
+| `https://<host>.<tailnet>.ts.net[:port]/` | the server (`pace serve`, run by the athlete): only this section |
+| unset | nobody: offer either, an artifact (Create) or `pace serve`, which the athlete sets up (https://github.com/MatteoDep/pace/blob/master/README.md#dashboard-on-your-own-devices); once they give you its address, `pace diary set dashboard.url <address>` |
+
+With a `ts.net` address:
+- Refresh, wherever a skill asks for one: `pace export` with a 10-minute timeout, nothing to upload and no page to check; the page picks up the new file.
+  On `internal` with "busy", run it once more after a minute, then leave it: the server exports every hour.
+  Report `auth_required` and stale datasets as in Refresh below.
+- Settings: the page writes them to the diary at once; a change made in conversation is `pace diary set` alone.
+- Requests: the server applies them; `pace requests list` shows what waits (`waiting`) and what became of the last 50 (`outcomes`).
+  Never write a `waiting` request to Garmin yourself, nor run `pace requests apply`: it would be done twice.
+  When the athlete now gives another value for the same thing, the older press would overwrite yours: run `pace requests list` again after a minute, and write once the request has left `waiting`; if it still waits, do not write, say so, and suggest pressing the new value on the page (requests run in press order, and a later one never passes an earlier failed one).
+- Never open the page's address to read data: use `pace export`, `pace requests list` and the other commands.
+- When the page does not open or its data is old, say so and point to the README link above; the server is the athlete's to start.
+
+Add, hide or move a part of this page, on the athlete's request only: edit `layout` in the recipe, never a copy of the page.
+1. `pace export --init` writes the default recipe and returns its path (refused, naming the path, when the file exists: edit that one).
+2. For data the recipe lacks, add a dataset; `layout` goes next to `datasets` and is the ordered list of all that the page shows (rules: https://github.com/MatteoDep/pace/blob/master/docs/CONTRACT.md#recipe).
+   An item is the name of one of the built-in sections: `week`, `weekly_chart`, `plan`, `health`, `predictions`, `activities`.
+   Or it is a view of one dataset: `{"title": "Sleep", "dataset": "sleep", "view": "line", "x": "date", "y": ["score"]}`, with view `"line"` or `"bar"`; a `"table"` takes `"columns": [...]` in place of `x` and `y`.
+   In a recipe without a `layout`, list the built-in ones too when you add a view: what is not listed is hidden.
+3. `pace export --check`, then Refresh.
+   The check does not catch a wrong column path, which gives null: for a new dataset look at `stale` and `rows` in the summary, and at its values with `jq -c '.datasets["<id>"].rows[-3:]' PATH` (`path` of the summary).
+4. Record a diary `note` with what changed and why.
+Another kind of chart or another design is a change to pace itself: say so.
+
+Switching from the claude.ai page, on the athlete's request, once they say the README's four checks passed:
+1. Apply what still waits on the artifact (Settings and Requests below), or let `/dash` do it.
+   Go on only when `data/requests/pending` and `data/settings-pending` are both empty; otherwise (a failed request, "busy", an expired login) try again later.
+   When a document is left that can never be applied (no valid id), tell the athlete what it holds and let them decide whether to switch without it.
+2. `pace diary set dashboard.url <address>`, then Refresh as above.
+Until step 2 the claude.ai page is the one in use, and requests in `pace requests list` are the server's all the same.
+Never delete the artifact on your own: only when the athlete asks for it, after the switch.
+
+## The claude.ai page
+
+This section and all below apply to an `https://claude.ai/` address only.
+The dashboard is one claude.ai artifact made from the Data type.
 Its page reads one attached bundle, produced by `pace export` from the recipe `dashboard/recipe.json` in the athlete's data directory (or the shipped default when that file is missing; `pace export --init` writes it and returns its path): one section per dataset, at `answer.datasets["<id>"]`.
 Each dataset of the artifact (`datasets/<id>`) points at the same uploaded bundle and reads its own section with a loader declared in the page script: `dash.loader("<id>", {description, fn: ({answer}) => ...})`.
 A section loader is `({answer}) => answer.datasets["<id>"].rows` (brackets, since an id may contain `-`); throw an `Error` when the section is missing, which fails that source only.
@@ -10,7 +53,7 @@ The bundle file is the `path` in the `pace export` result; never build its path 
 
 ## Create
 
-Only when the user asks, never in an unattended run.
+Only when the user asks for the claude.ai page, never in an unattended run.
 Run `pace export` (default recipe) with a 10-minute timeout (Refresh, step 1); when the athlete's page needs a custom recipe, run `pace export --init` first, edit the file, and check it with `pace export --check`.
 Then follow the Data type's instructions: create the artifact from its `type_url` with title "Training Load", upload the bundle as an asset, and write in one batch `dash/meta`, `dash/params` (`{"metric": "km", "sport": "running"}`), one `datasets/<id>` per section the page uses (each a `file` source with the same `/_blob/<id>` url, `name`, `format: "json"`, and `updated: {at, by: "pace coach"}` with `at` as in Refresh step 3), and `files/index.html` with a `dash.loader` for each dataset.
 The page source used for the current dashboard is in the artifact itself (`files/index.html`); read it there rather than rewriting it from scratch.
@@ -60,7 +103,7 @@ A document is `{"op", "params", "at"}`, with `at` the press time from `new Date(
 Before the press the page shows exactly what will be written; after it, the request shows as pending ("applied at the next session") until its document is gone.
 `pace schema requests` has the exact rules.
 
-Apply them at session start (SKILL.md) and in unattended runs, when `dashboard.url` is set:
+Apply them at session start (SKILL.md) and in unattended runs:
 1. ArtifactData `list` the collection `data/requests/pending`; when it is empty, stop.
 2. Write the documents to a scratch file as a JSON list of `{"id", "version", "at", "op", "params"}` (id and version from the listing, the other fields copied unchanged from the document), and run `pace requests apply FILE` with a 5-minute timeout.
    The list may go on stdin instead (`pace requests apply -`), as `/dash` does.

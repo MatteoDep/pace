@@ -1,6 +1,7 @@
-"""`pace requests apply`: file handling, login check, envelope, schema."""
+"""`pace requests apply` and `pace requests list`: file handling, login check, envelope, schema."""
 
 import json
+from datetime import date, datetime, timezone
 from typing import Any
 
 import pytest
@@ -10,6 +11,7 @@ from pace import pagerequests as pr
 from pace.api import ApiError
 from pace.cli import app
 from pace.commands.schema import build_schema
+from pace.serve import pending
 
 runner = CliRunner()
 A = 12345678901
@@ -100,6 +102,29 @@ def test_auth_required_mid_run_fails_the_command(tmp_path, calls, monkeypatch) -
     assert res.exit_code == 3 and _doc(res)["error"]["code"] == "auth_required"
 
 
+def test_requests_list(tmp_path, calls, monkeypatch) -> None:
+    def no_check():
+        raise AssertionError("auth_status called for a local read")
+
+    monkeypatch.setattr("pace.auth.auth_status", no_check)
+    doc = _doc(runner.invoke(app, ["requests", "list"]))
+    assert doc["ok"] is True and doc["command"] == "requests list"
+    assert doc["data"] == {"waiting": [], "outcomes": []} and not pending.path().parent.exists()
+    pending.add([EFFORT, {**EFFORT, "id": "r2"}], date(2026, 11, 27))
+    pending.settle([{"id": "r1", "status": "applied", "reason": None}], datetime.now(timezone.utc))
+    data = _doc(runner.invoke(app, ["requests", "list"]))["data"]
+    assert set(data) == {"waiting", "outcomes"}
+    assert [r["id"] for r in data["waiting"]] == ["r2"]
+    assert [(r["id"], r["status"]) for r in data["outcomes"]] == [("r1", "applied")] and calls == []
+
+
+def test_requests_list_of_a_damaged_file(calls) -> None:
+    pending.path().parent.mkdir()
+    pending.path().write_text("{torn")
+    res = runner.invoke(app, ["requests", "list"])
+    assert res.exit_code == 1 and _doc(res)["error"]["code"] == "internal"
+
+
 def test_schema_entry_and_block() -> None:
     schema = build_schema(None)
     [entry] = [c for c in schema["commands"] if c["name"] == "requests apply"]
@@ -111,6 +136,8 @@ def test_schema_entry_and_block() -> None:
     assert block["ops"] == {op: {"params": list(pr.PARAMS[op]), "required": list(pr.REQUIRED[op])} for op in pr.OPS}
     assert (block["max_attempts"], block["max_calls"], block["max_seconds"]) == (3, pr.MAX_CALLS, pr.MAX_SECONDS)
     assert block["kg_range"] == [25, 250] and block["max_age_days"] == 365 and block["max_failing_days"] == 7
+    assert block["attempt_spacing_hours"] == 6 and "6 hours apart" in entry["help"]
+    assert block["max_failing_gap_hours"] == 48 and "48 hours" in entry["help"]
     assert block["refused_codes"] == list(pr.REFUSED_CODES) and block["statuses"] == list(pr.STATUSES)
     assert "requests" in schema["groups"]
     assert "requests apply" in schema["writes"]["confirm"]
@@ -118,4 +145,4 @@ def test_schema_entry_and_block() -> None:
 
 def test_schema_group_accepted() -> None:
     doc = _doc(runner.invoke(app, ["schema", "requests"]))
-    assert [c["name"] for c in doc["data"]["commands"]] == ["requests apply"]
+    assert [c["name"] for c in doc["data"]["commands"]] == ["requests apply", "requests list"]

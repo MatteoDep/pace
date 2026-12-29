@@ -27,10 +27,16 @@ HINTS: dict[str, str] = {
                 " Garmin Connect, then retry. Do not retry unchanged.",
     "network": "Transient. Retry once after a few seconds."
                " For writes, verify with the matching read before retrying.",
-    "deferred": "The call or time budget of `pace export` or `pace requests apply` ran out, or Garmin throttled"
-                " or did not answer earlier in the run; nothing was sent to Garmin. The next run continues.",
+    "deferred": "The call or time budget of `pace export` or `pace requests apply` ran out,"
+                " or the shared hourly or daily call limit is reached, or Garmin throttled"
+                " or did not answer earlier in the run; this call was not sent to Garmin."
+                " A run with a budget continues at its next run;"
+                " repeat any other command after the time given in the message.",
     "internal": "Unexpected. Re-run with --verbose for cache/fetch logs and report the message.",
 }
+
+#: Codes of a read that got no answer for now: a later run may well succeed.
+TRANSIENT_CODES = ("network", "rate_limited", "deferred")
 
 VERBOSE = False
 

@@ -248,6 +248,14 @@ def test_show_without_watch_zones_still_answers(garmin) -> None:
     assert out["garmin"] is None and out["in_sync"] is None
 
 
+def test_show_says_when_the_watch_zones_read_was_deferred(garmin) -> None:
+    garmin["errors"]["connectapi"] = ApiError("deferred", "Not sent: the limit of 100 calls an hour is reached")
+    out = run("show")
+    assert out["garmin"] is None and out["in_sync"] is None
+    assert out["garmin_error"] == ("watch zones unreadable (deferred): "
+                                   "Not sent: the limit of 100 calls an hour is reached")
+
+
 def test_show_auth_error_propagates(garmin) -> None:
     garmin["errors"]["connectapi"] = ApiError("auth_required", "no tokens", 401)
     fails("show", code="auth_required")

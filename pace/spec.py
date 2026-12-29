@@ -13,6 +13,7 @@ TTL_LIVE = 300        # today's wellness
 TTL_TRAINING = 3600
 TTL_STATIC = 86400
 TTL_PROFILE = 604800
+TTL_GEAR_ACTIVITIES = 21600  # `activity list` drops these when it sees a new activity
 
 
 @dataclass(frozen=True)
@@ -335,7 +336,7 @@ REGISTRY: tuple[EndpointSpec, ...] = (
                      "createDate",
                  )),
     EndpointSpec("gear", "activities", "Activities a gear item was used on (newest first, up to 1000).",
-                 "get_gear_activities", TTL_LIVE, id_arg="GEAR_UUID", id_type=str, id_check=validate_uuid,
+                 "get_gear_activities", TTL_GEAR_ACTIVITIES, id_arg="GEAR_UUID", id_type=str, id_check=validate_uuid,
                  default_fields=(
                      "activityId",
                      "activityName",

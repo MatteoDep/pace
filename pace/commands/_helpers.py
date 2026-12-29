@@ -2,6 +2,7 @@
 
 import json
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ async def cached_call(
     method: str,
     *args: Any,
     cache: Cache | None,
-    ttl: int,
+    ttl: int | Callable[[Any], int],
     tracker: CacheTracker | None = None,
     refresh: bool = False,
     key_prefix: str | None = None,

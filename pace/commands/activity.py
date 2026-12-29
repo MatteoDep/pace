@@ -11,7 +11,7 @@ import typer
 
 from garminconnect import Garmin
 from pace.api import paginate, safe_call
-from pace.cache import Cache, CacheTracker
+from pace.cache import DETAIL_TTL, Cache, CacheTracker, detail_ttl
 from pace.commands._helpers import cached_call
 from pace.dates import parse_date, resolve_range
 from pace.effort import parse_feel, parse_rpe, with_effort
@@ -24,7 +24,6 @@ from pace.writespecs import effort_spec
 app = typer.Typer(no_args_is_help=True, help="Workouts and activity history; set effort (RPE/feel) on one activity.")
 
 _LIST_TTL = 600
-DETAIL_TTL = 86400
 #: Gear can change in the Garmin app, which pace cannot invalidate: keep it short.
 GEAR_TTL = 300
 ACTIVITY_GEAR_FIELDS: tuple[str, ...] = ("uuid", "customMakeModel", "gearTypeName", "gearStatusName")
@@ -53,6 +52,13 @@ def _flatten_type(a: dict) -> dict:
     if isinstance(a.get("activityType"), dict):
         out["activityType"] = a["activityType"].get("typeKey")
     return out
+
+
+def _has_new_activity(previous: list | None, rows: list | None) -> bool:
+    """Whether the newest of `rows` is missing from the previously stored list; no previous list counts."""
+    if previous is None:
+        return True
+    return bool(rows) and rows[0].get("activityId") not in {a.get("activityId") for a in previous}
 
 
 def _shaped_result(data: Any, tracker: CacheTracker, *, default_fields=(), fields, bucket, raw,
@@ -98,9 +104,12 @@ def list_(
                     return await paginate("get_activities", page_size=min(limit + 1, 1000),
                                            max_items=limit + 1, **({"activitytype": type_} if type_ else {}))
 
-                rows, hit, age = await cache.get_or_fetch(f"activities:{limit}:{type_}", fetch_page,
-                                                           ttl=_LIST_TTL, refresh=no_cache)
+                key = f"activities:{limit}:{type_}"
+                previous = cache.peek(key)
+                rows, hit, age = await cache.get_or_fetch(key, fetch_page, ttl=_LIST_TTL, refresh=no_cache)
                 tracker.add(hit, age)
+                if not hit and _has_new_activity(previous, rows):
+                    cache.invalidate("get_gear_activities:")  # Garmin links the default shoe by itself
         finally:
             cache.close()
         rows = rows or []
@@ -113,7 +122,8 @@ def list_(
 
 
 def _by_id(name: str, method: str, help_: str, default_fields: tuple[str, ...] = (),
-           transform: Callable[[Any], Any] | None = None, ttl: int = DETAIL_TTL) -> None:
+           transform: Callable[[Any], Any] | None = None,
+           ttl: int | Callable[[Any], int] = DETAIL_TTL) -> None:
     def command(activity_id: int = typer.Argument(..., metavar="ACTIVITY_ID"),
                 fields: str = FIELDS_OPT, bucket: str = BUCKET_OPT, raw: bool = RAW_OPT,
                 no_cache: bool = NO_CACHE_OPT) -> None:
@@ -143,7 +153,7 @@ def _by_id(name: str, method: str, help_: str, default_fields: tuple[str, ...] =
 
 
 _by_id("show", "get_activity", "One activity: summary metrics, plus rpe (1-10) and feel (label) when set.",
-       transform=with_effort)
+       transform=with_effort, ttl=detail_ttl)
 _by_id("gear", "get_activity_gear", "Gear linked to one activity.", default_fields=ACTIVITY_GEAR_FIELDS, ttl=GEAR_TTL)
 _by_id("splits", "get_activity_splits", "Laps / splits of one activity.")
 _by_id("weather", "get_activity_weather", "Weather during one activity.")

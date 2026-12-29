@@ -65,9 +65,6 @@ def test_new_profile_keys() -> None:
         assert exc.value.code == "bad_args"
     diary.set_profile(data, "dashboard.url", "https://claude.ai/artifact/abc")
     assert data["profile"]["dashboard"]["url"] == "https://claude.ai/artifact/abc"
-    with pytest.raises(PaceError) as exc:
-        diary.set_profile(data, "dashboard.url", "http://example.com")
-    assert exc.value.code == "bad_args"
     diary.set_profile(data, "checkin.last", "now")
     last = datetime.fromisoformat(data["profile"]["checkin"]["last"])
     assert last.utcoffset() is not None
@@ -336,3 +333,17 @@ def test_settings_do_not_stamp_updated() -> None:
         diary.set_profile(data, key, value)
     diary.unset_profile(data, "units")
     assert "updated" not in data["profile"]
+
+
+def test_dashboard_url() -> None:
+    data = diary.load()
+    host = "box.example-tailnet.ts.net"
+    for url in ("https://claude.ai/artifact/abc", f"https://{host}", f"https://{host}:8443", f"https://{host}:8443/x"):
+        diary.set_profile(data, "dashboard.url", url)
+        assert data["profile"]["dashboard"]["url"] == url
+    for url in ("http://example.com", f"http://{host}/", f"https://{host}.evil.example/", f"https://{host}:x/",
+                f"https://{host}@evil.example/", "https://ts.net/", "https://box.ts.net/", "https://claude.ai.evil.example/",
+                f"https://evil.example/{host}", f"https://{host}/a b"):
+        with pytest.raises(PaceError) as exc:
+            diary.set_profile(data, "dashboard.url", url)
+        assert exc.value.code == "bad_args" and "claude.ai" in exc.value.message and "ts.net" in exc.value.message, url

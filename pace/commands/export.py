@@ -13,11 +13,13 @@ from pace import envelope
 from pace.commands.schema import build_schema
 from pace.envelope import PaceError, Result
 from pace.exporter import check_argv, run_recipe
-from pace.recipe import (DEFAULT_RECIPE, EXPORT_MAX_CALLS, EXPORT_MAX_SECONDS, Dataset, bundle_path, parse_recipe,
-                         recipe_path)
-from pace.store import save_json
+from pace.recipe import (DEFAULT_RECIPE, EXPORT_MAX_CALLS, EXPORT_MAX_SECONDS, Dataset, bundle_path, parse_layout,
+                         parse_recipe, recipe_path)
+from pace.store import locked, save_json
 
 CMD = "export"
+#: How long an export waits for another one writing the same bundle before it gives up as busy.
+LOCK_TIMEOUT_S = 60
 
 
 def _label(path: Path) -> str:
@@ -29,8 +31,9 @@ def _label(path: Path) -> str:
         return str(path)
 
 
-def _recipe(path: Path, given: bool) -> tuple[list[Dataset], str]:
-    """The parsed and argv-checked recipe and its label; the built-in default when the default file is missing."""
+def _recipe(path: Path, given: bool) -> tuple[list[Dataset], list[str | dict] | None, str]:
+    """The parsed and argv-checked recipe, its layout and its label; the built-in default when the default
+    file is missing."""
     if not path.exists() and not given:
         obj, label = DEFAULT_RECIPE, "default"
     else:
@@ -39,8 +42,9 @@ def _recipe(path: Path, given: bool) -> tuple[list[Dataset], str]:
         except (OSError, ValueError) as exc:
             raise PaceError("bad_args", f"recipe {path}: cannot read it as JSON ({exc})") from None
     datasets = parse_recipe(obj, {c["name"]: c for c in build_schema(None)["commands"]})
+    layout = parse_layout(obj, datasets)
     check_argv(datasets)
-    return datasets, label
+    return datasets, layout, label
 
 
 def _previous(path: Path) -> dict | None:
@@ -62,16 +66,20 @@ def _work(rpath: Path, given: bool, out: Path, max_calls: int, max_seconds: int,
             raise PaceError("bad_args", f"{rpath} exists; edit it, or move it away to start from the default.")
         save_json(rpath, DEFAULT_RECIPE, sort_keys=False)
         return {"path": str(rpath), "datasets": len(DEFAULT_RECIPE["datasets"])}
-    datasets, label = _recipe(rpath, given)
+    datasets, layout, label = _recipe(rpath, given)
     if check:
         return {"recipe": label, "datasets": [ds.id for ds in datasets], "valid": True}
     if max_calls < 1 or max_seconds < 1:
         raise PaceError("bad_args", "--max-calls and --max-seconds must be at least 1.")
     if not pace.auth.auth_status()["authenticated"]:
         raise PaceError("auth_required", "No Garmin tokens; nothing was exported.")
-    bundle, summary = run_recipe(datasets, previous=_previous(out), max_calls=max_calls, max_seconds=max_seconds)
-    bundle["meta"].append({"label": "Recipe", "value": label})
-    save_json(out, bundle, sort_keys=False)
+    # one export per file from the read to the write: an older one must not overwrite a newer one
+    with locked(out, timeout_s=LOCK_TIMEOUT_S):
+        bundle, summary = run_recipe(datasets, previous=_previous(out), max_calls=max_calls, max_seconds=max_seconds)
+        bundle["meta"].append({"label": "Recipe", "value": label})
+        if layout is not None:
+            bundle["layout"] = layout
+        save_json(out, bundle, sort_keys=False)
     return {"path": str(out), "recipe": label, "bytes": out.stat().st_size, **summary}
 
 

@@ -7,7 +7,8 @@ only through a short `repr()`.
 
 At most once: the applied log (`$PACE_HOME/requests-applied.jsonl`) holds every outcome, so a
 request applied before (a retry after a lost store delete) is skipped, and failed attempts are
-counted. A weigh-in, the one creating write, is also checked against the day's weigh-ins first.
+counted, one per ATTEMPT_SPACING at most. A weigh-in, the one creating write, is also checked against
+the day's weigh-ins first.
 """
 
 import hashlib
@@ -24,7 +25,7 @@ from typing import Any
 from pace import config, ratelimit, store
 from pace.cache import Cache, CacheTracker
 from pace.commands._helpers import cached_call
-from pace.commands.activity import DETAIL_TTL, GEAR_TTL
+from pace.commands.activity import GEAR_TTL, detail_ttl
 from pace.effort import FEEL_LEVELS
 from pace.envelope import PaceError, log
 from pace.factory import resolve_upn, today_ttl
@@ -46,10 +47,16 @@ MAX_AGE_DAYS = 365
 #: A weigh-in may be dated one day after the host's today: the page's local date can be ahead of it.
 MAX_AHEAD_DAYS = 1
 MAX_ATTEMPTS = 3
-#: A request still failing this many days after its first failure is refused, whatever the failures were:
-#: failures Garmin's throttling or silence caused do not count as attempts, and must not keep a request
-#: (and the requests queued behind it) waiting forever.
+#: A failure counts as an attempt only this long after the last one that did: the dashboard server retries
+#: within minutes, and one short Garmin outage must not use up a request's attempts.
+ATTEMPT_SPACING = timedelta(hours=6)
+#: A request that keeps failing for this many days is refused, whatever the failures were: failures Garmin's
+#: throttling or silence caused do not count as attempts, and must not keep a request (and the requests
+#: queued behind it) waiting forever.
 MAX_FAILING_DAYS = 7
+#: With more than this between two failures in a row, the days are counted from the later one: the computer was
+#: off, and nothing was tried.
+MAX_FAILING_GAP = timedelta(hours=48)
 #: The run's call and time budget (the export's mechanism): past it, or once Garmin throttles or does
 #: not answer, calls are not sent and their requests wait for the next run.
 MAX_CALLS = 30
@@ -75,12 +82,24 @@ def log_path() -> Path:
     return config.PACE_HOME / LOG_NAME
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
 def content_hash(op: Any, params: Any) -> str:
     text = json.dumps({"op": op, "params": params}, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(text.encode()).hexdigest()
 
 
 # --- validation (no network) ----------------------------------------------------------------
+
+def valid_id(value: Any) -> bool:
+    return isinstance(value, str) and _ID.fullmatch(value) is not None
+
+
+def cut_reason(reason: str) -> str:
+    return reason if len(reason) <= _REASON_CHARS else reason[:_REASON_CHARS - 3] + "..."
+
 
 def _q(value: Any) -> str:
     """An untrusted value for a message: repr, cut to 80 characters."""
@@ -153,7 +172,7 @@ def check(req: Any, today: date) -> tuple[str, dict[str, Any]]:
     if not isinstance(req, dict):
         raise _bad(f"a request must be a JSON object, not {type(req).__name__}")
     rid = req.get("id")
-    if not isinstance(rid, str) or not _ID.fullmatch(rid):
+    if not valid_id(rid):
         raise _bad(f"id must match {ID_PATTERN}: {_q(rid)}")
     op = req.get("op")
     if not isinstance(op, str) or op not in OPS:
@@ -185,7 +204,7 @@ def check(req: Any, today: date) -> tuple[str, dict[str, Any]]:
     return op, out
 
 
-def _at(req: Any) -> datetime | None:
+def press_time(req: Any) -> datetime | None:
     """The press time, when it is an ISO datetime with a timezone; it only orders the requests."""
     value = req.get("at") if isinstance(req, dict) else None
     if not isinstance(value, str):
@@ -201,7 +220,7 @@ def _ordered(reqs: list[Any]) -> list[Any]:
     """By press time (stable); requests without a usable `at` keep their order, after the others."""
     keyed = []
     for i, r in enumerate(reqs):
-        at = _at(r)
+        at = press_time(r)
         keyed.append(((0, at, i) if at is not None else (1, i), r))
     return [r for _, r in sorted(keyed, key=lambda p: p[0])]
 
@@ -218,8 +237,9 @@ def _targets(op: str, params: dict[str, Any]) -> set[tuple[str, Any]]:
 # --- applied log ----------------------------------------------------------------------------
 
 def _counts(code: Any, http: Any) -> bool:
-    """Whether a failure counts toward MAX_ATTEMPTS: not when Garmin throttled or did not answer at all
-    (that says nothing about the request), nor a refusal code, nor a call that was never sent."""
+    """Whether a failure can count toward MAX_ATTEMPTS (`_Seen.counts` adds the spacing): not when Garmin
+    throttled or did not answer at all (that says nothing about the request), nor a refusal code, nor a call
+    that was never sent."""
     if code in REFUSED_CODES or code in (None, "deferred", "rate_limited"):
         return False
     return not (code == "network" and http is None)
@@ -228,15 +248,31 @@ def _counts(code: Any, http: Any) -> bool:
 @dataclass
 class _Seen:
     applied: bool = False
-    failures: int = 0
-    first_failed: date | None = None
+    failures: int = 0  # the counted ones
+    last_counted: datetime | None = None  # the latest of them with a usable time
+    first_failed: date | None = None  # of the failing that still goes on
+    last_failed: datetime | None = None  # the latest failure in the log with a usable time
     gave_up: bool = False  # a refusal logged after failures (not a refusal code): never tried again
 
+    def counts(self, code: Any, http: Any, at: datetime | None) -> bool:
+        """Whether a failure at `at` is one more attempt; one without a usable time is. While a clock that was
+        set back catches up none is, and MAX_FAILING_DAYS ends the request."""
+        spaced = at is None or self.last_counted is None or at - self.last_counted >= ATTEMPT_SPACING
+        return spaced and _counts(code, http)
 
-def _logged_day(value: Any) -> date | None:
-    """The host's local date of a logged time (written in UTC), comparable with the run's `today`."""
+    def failing_since(self, at: datetime) -> date:
+        """The first day of the failing that a failure at `at` goes on with, or starts. A clock that was set back
+        leaves no gap, only an earlier first day."""
+        day = at.astimezone().date()
+        if self.first_failed is None or self.last_failed is None or at - self.last_failed > MAX_FAILING_GAP:
+            return day
+        return min(self.first_failed, day)
+
+
+def _logged_time(value: Any) -> datetime | None:
+    """A logged time (written in UTC) in the host's timezone: its date compares with the run's `today`."""
     try:
-        return datetime.fromisoformat(value).astimezone().date() if isinstance(value, str) else None
+        return datetime.fromisoformat(value).astimezone() if isinstance(value, str) else None
     except (ValueError, OverflowError):
         return None
 
@@ -262,11 +298,12 @@ def _load_log(path: Path) -> dict[tuple[str, str], _Seen]:
         if status == "applied":
             s.applied = True
         elif status in ("failed", "refused") and code not in REFUSED_CODES and code is not None:
-            day = _logged_day(entry.get("time"))
-            if day is not None and (s.first_failed is None or day < s.first_failed):
-                s.first_failed = day
-            if _counts(code, entry.get("http")):
+            at = _logged_time(entry.get("time"))
+            if at is not None:
+                s.first_failed, s.last_failed = s.failing_since(at), at
+            if s.counts(code, entry.get("http"), at):
                 s.failures += 1
+                s.last_counted = at or s.last_counted
             if status == "refused":
                 s.gave_up = True
     return seen
@@ -314,6 +351,7 @@ class _Run:
         self.failed_targets: set[tuple[str, Any]] = set()
         self.weights: dict[tuple[float, str], str] = {}  # weight.add content -> id that applied it
         self.activities: set[int] = set()  # found this run: an effort write drops the cached activity
+        self.at = _now()  # when the current request started: its log time
         self._shoes: set[str] | None = None
         self._shoes_refreshed = False
 
@@ -322,7 +360,7 @@ class _Run:
     async def activity(self, activity_id: int) -> None:
         """Raises not_found when the activity does not exist; same cache key and TTL as `activity show`."""
         if activity_id not in self.activities:
-            await cached_call("get_activity", activity_id, cache=self.cache, ttl=DETAIL_TTL, tracker=self.tracker)
+            await cached_call("get_activity", activity_id, cache=self.cache, ttl=detail_ttl, tracker=self.tracker)
             self.activities.add(activity_id)
 
     async def _read_shoes(self, refresh: bool) -> set[str]:
@@ -391,19 +429,20 @@ class _Run:
                 did: list[Any] | None = None, http: int | None = None, hash_: str | None = None,
                 record: bool = False) -> dict[str, Any]:
         rid = req.get("id") if isinstance(req, dict) else None
-        rid = rid if isinstance(rid, str) and _ID.fullmatch(rid) else None
+        rid = rid if valid_id(rid) else None
         version = req.get("version") if isinstance(req, dict) else None
         if not (_int(version) or (isinstance(version, str) and len(version) <= 64)):
             version = None
-        if reason is not None and len(reason) > _REASON_CHARS:
-            reason = reason[:_REASON_CHARS - 3] + "..."
+        if reason is not None:
+            reason = cut_reason(reason)
         if record and self.writer is not None and rid is not None:
             self.writer.append({"id": rid, "hash": hash_, "op": op, "status": status, "code": code, "http": http,
-                                "reason": reason, "time": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+                                "reason": reason, "time": self.at.isoformat(timespec="seconds")})
         return {"id": rid, "version": version, "op": op, "status": status, "code": code, "reason": reason,
                 "did": did or []}
 
     async def one(self, req: Any) -> dict[str, Any]:
+        self.at = _now()
         raw_op = req.get("op") if isinstance(req, dict) else None
         h = content_hash(raw_op, req.get("params") if isinstance(req, dict) else None)
         try:
@@ -453,12 +492,13 @@ class _Run:
             return self._result(req, op, "failed", failure.code, f"not attempted: {failure.message}", did)
         if failure.code in REFUSED_CODES:
             return self._result(req, op, "refused", failure.code, failure.message, did, failure.http, h, True)
-        if _counts(failure.code, failure.http) and seen.failures + 1 >= MAX_ATTEMPTS:
+        if seen.counts(failure.code, failure.http, self.at) and seen.failures + 1 >= MAX_ATTEMPTS:
             return self._result(req, op, "refused", failure.code, f"{_GAVE_UP}: {failure.message}", did,
                                 failure.http, h, True)
-        if seen.first_failed is not None and seen.first_failed <= self.today - timedelta(days=MAX_FAILING_DAYS):
+        since = seen.failing_since(self.at)
+        if since <= self.today - timedelta(days=MAX_FAILING_DAYS):
             return self._result(req, op, "refused", failure.code,
-                                f"gave up: failing since {seen.first_failed.isoformat()}: {failure.message}", did,
+                                f"gave up: failing since {since.isoformat()}: {failure.message}", did,
                                 failure.http, h, True)
         self.failed_targets |= targets
         return self._result(req, op, "failed", failure.code, failure.message, did, failure.http, h, True)

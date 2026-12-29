@@ -1,4 +1,4 @@
-"""`pace requests apply`: run the requests the athlete made on the dashboard page (pace.pagerequests)."""
+"""`pace requests`: apply the requests the athlete made on the dashboard page (pace.pagerequests); list what waits."""
 
 from datetime import date
 from typing import Any
@@ -9,6 +9,7 @@ import pace.auth
 from pace.commands._helpers import read_json
 from pace.envelope import PaceError, Result, fail, run
 from pace.pagerequests import apply_requests
+from pace.serve import pending
 from pace.writes import DRY_RUN_OPT
 
 app = typer.Typer(no_args_is_help=True, help="Requests the athlete made on the dashboard page.")
@@ -36,3 +37,13 @@ def apply(file: str = typer.Argument(..., metavar="FILE",
     # No credential prompt: rejected tokens become auth_required, which ends the run.
     with pace.auth.noninteractive():
         run(cmd, {"file": file, "dry_run": dry_run}, work)
+
+
+@app.command("list")
+def list_() -> None:
+    """Dashboard requests waiting on this computer, and the recent outcomes. No network call."""
+    async def work() -> Result:
+        data = pending.load()
+        return Result({"waiting": data["waiting"], "outcomes": data["outcomes"]})
+
+    run("requests list", {}, work)

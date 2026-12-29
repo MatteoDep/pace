@@ -19,7 +19,7 @@ from pace.plan import (
     INTENSITIES, MODIFIED_TOLERANCE, PHASES, SESSION_FIELDS, SETTABLE_STATUSES, STATUSES, WORKOUT_PREFIX,
 )
 from pace.ratelimit import CONCURRENCY, limiter
-from pace.recipe import EXPORT_MAX_CALLS, EXPORT_MAX_SECONDS, RECIPE_VERSION, REFUSED_FLAGS
+from pace.recipe import EXPORT_MAX_CALLS, EXPORT_MAX_SECONDS, RECIPE_VERSION, REFUSED_FLAGS, SECTIONS, VIEWS
 from pace.sports import PUSHABLE, SESSION_SPORTS, UNTRACKED
 from pace.spec import GROUPS, REGISTRY, EndpointSpec
 from pace.sync.registry import BUILTIN, ENTRY_POINT
@@ -107,7 +107,7 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "args": [], "flags": RANGE_FLAGS + ["--type", "--limit"] + SHAPE_FLAGS,
      "default_fields": list(LIST_FIELDS),
      "series": [], "ttl_s": 600},
-    {"name": "activity show", "help": "One activity: summary metrics, plus rpe (1-10) and feel (label) when set.",
+    {"name": "activity show", "help": "One activity: summary metrics, plus rpe (1-10) and feel (label) when set. It is cached 10 minutes for activities of the last 48 hours, else one day.",
      "keyed": "id", "args": ["ACTIVITY_ID"], "flags": SHAPE_FLAGS, "default_fields": [], "series": [], "ttl_s": 86400},
     {"name": "activity gear", "help": "Gear linked to one activity.", "keyed": "id", "args": ["ACTIVITY_ID"],
      "flags": SHAPE_FLAGS, "default_fields": list(ACTIVITY_GEAR_FIELDS), "series": [], "ttl_s": 300},
@@ -169,11 +169,23 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "(not written when the day already has a manual weigh-in within 100 g). FILE is a JSON list of {id, version, at, "
      "op, params} (- reads stdin), applied in `at` order. data lists per request {id, version, op, status (applied | "
      "refused | failed; planned with --dry-run), code, reason, did}. The applied log ($PACE_HOME/requests-applied.jsonl) "
-     "skips a request applied before and counts failures (the third, or any a week after the first, becomes refused). The run has a 30-call, 240 s "
+     "skips a request applied before and counts failures (the third, counted at least 6 hours apart, becomes refused, and so does any after a week of failing; more than "
+     "48 hours without a failure start that week again). The run has a 30-call, 240 s "
      "budget, and a throttle or no answer from Garmin ends it: the remaining requests are failed, not attempted. "
      "--dry-run makes the validation reads and writes nothing, not even the log.",
      "keyed": "none", "args": ["FILE"], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0,
      "write": True},
+    {"name": "requests list", "help": "The dashboard requests saved on this computer: {waiting, outcomes}. waiting lists "
+     "those the dashboard server (pace serve) applies on its next run, each {id, at, op, params}; outcomes the newest 50 done, oldest first, each "
+     "{id, at, op, params, status (applied | refused), reason, time (ISO UTC)}. Reads one local file "
+     "($PACE_HOME/dashboard/requests-pending.json), empty lists without it; no login and no network call.",
+     "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
+    {"name": "serve", "help": "Serve the dashboard page on 127.0.0.1 until SIGTERM or Ctrl-C, for the athlete's own devices "
+     "through Tailscale Serve. It applies the requests pressed on the page, and every hour syncs rides and exports the "
+     "data. The athlete runs it, never the coach: it does not return. It logs to stderr and prints nothing on stdout; "
+     "only a failure to start or an unexpected stop prints the error envelope. --port (default 8788; 0 takes a free one). "
+     "--user LOGIN (repeatable) lets in only those Tailscale logins, for a tailnet with other people in it.",
+     "keyed": "none", "args": [], "flags": ["--port", "--user"], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "sync sources", "help": "Every known sync source: {name, title, builtin, enabled, since, logged_in, remembered, "
      "expires_at, last_run ({at, status, uploaded} or null), gave_up}. gave_up lists the rides given up after "
      "3 failed attempts, each {source_id, start, title, code, message, at}, at (ISO UTC) being its last failure, "
@@ -248,11 +260,11 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
     {"name": "wellness sleep-range", "help": "Nightly sleep (deep, light, REM, awake seconds), resting HR, average HR, HRV and sleep score for a date range, from one Garmin call per 28 days; fields are null when absent (HRV and score on the current watch). Rows: date, sleep_s, deep_s, light_s, rem_s, awake_s, rhr, avg_hr, hrv, hrv_7d, score.", "keyed": "date", "args": [], "flags": RANGE_FLAGS + ["--no-cache"], "default_fields": [], "series": [], "ttl_s": 3600},
     {"name": "load", "help": "Weekly and daily training load (km, elev_m, hours): actual, planned, projected and a rolling 7-day sum, from Garmin activities and the plan. --export PATH writes dashboard rows (both sports; --sport is bad_args) and returns data = {path, rows}; --rows returns those rows as data (not with --export or --sport). Default: 16 weeks back through the plan's last session (at most 26 weeks ahead).", "keyed": "week", "args": [], "flags": ["--weeks", "--weeks-ahead", "--sport", "--export", "--rows", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
     {"name": "chart", "help": "Render a PNG chart (1200 x 675 px) and return data = {path, kind, range, summary}. KIND: volume (weekly bars and rolling 7-day line; week-ranged like `load`: --weeks, --weeks-ahead; --metric km|elev|hours, --sport running|all), plan (sessions by status and unplanned activities; day-ranged: --from, --to, --past, --ahead; default 14 days back, 14 ahead), recovery (resting HR, its 7-day mean, HRV when recorded; day-ranged, default 90 back through today), sleep (stacked sleep stages per night, score when recorded; day-ranged, default 90 back through today), weight (weigh-ins and their 7-day mean; day-ranged, default 90 back through today), intensity (HR-zone time against planned intensity per ISO week; day-ranged, default 56 back and 14 ahead snapped to whole ISO weeks, --sport running|all) or activity ID (pace or speed, heart rate and elevation over distance; positional activity ID, no range flags). Health kinds stop at today even when --to is later. A flag the kind does not use is bad_args. Default path $PACE_HOME/charts/<name>.png; --out must end in .png.", "keyed": "none", "args": ["KIND", "[ID]"], "flags": ["--weeks", "--weeks-ahead", "--from", "--to", "--past", "--ahead", "--metric", "--sport", "--out", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
-    {"name": "export", "help": "Run the dashboard recipe ($PACE_HOME/dashboard/recipe.json, else the built-in default recipe) in one process within a call and time budget (--max-calls, --max-seconds; cache hits are free), and write the bundle file (--out, default $PACE_HOME/dashboard/bundle.json, replaced atomically). data is a summary: path, recipe, bytes, calls, seconds and per dataset rows, calls, stale, reason, error {code, message}, day_errors, errors. A dataset that fails keeps the previous bundle's rows, marked stale; auth_required writes nothing. --check validates the recipe without network calls; --init writes the default recipe for editing (refused when the file exists, and with --check).", "keyed": "none", "args": [], "flags": ["--recipe", "--out", "--max-calls", "--max-seconds", "--check", "--init"], "default_fields": [], "series": [], "ttl_s": 0},
+    {"name": "export", "help": "Run the dashboard recipe ($PACE_HOME/dashboard/recipe.json, else the built-in default recipe) in one process within a call and time budget (--max-calls, --max-seconds; cache hits are free), and write the bundle file (--out, default $PACE_HOME/dashboard/bundle.json, replaced atomically). data is a summary: path, recipe, bytes, calls, seconds and per dataset rows, calls, stale, reason, error {code, message}, day_errors, errors. A dataset that fails keeps the previous bundle's rows, marked stale; auth_required writes nothing. One export per bundle file at a time: another waits 60 s, then fails as busy (internal). --check validates the recipe without network calls; --init writes the default recipe for editing (refused when the file exists, and with --check).", "keyed": "none", "args": [], "flags": ["--recipe", "--out", "--max-calls", "--max-seconds", "--check", "--init"], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "init", "help": "Create or refresh an athlete folder: DIR/.pace (this athlete's data and Garmin login), CLAUDE.md (kept when present) and the coach skills pace and dash in DIR/.claude/skills (replaced when they differ from the installed pace; other skills are left alone). Without DIR, refreshes the athlete folder the current directory is in. --adopt moves the default data (~/.pace) and login (~/.garminconnect) into the folder; a human step, never run by the coach. Rerun --adopt to finish one that stopped (its journal, adopting.json naming the folder, is in the folder's .pace and in ~/.pace); until then every command but init and schema whose data directory holds the journal is refused (bad_args), and --adopt into another folder too. data = {folder, created, skills: written|refreshed|unchanged, replaced_links (absolute paths of a symlinked .claude, .claude/skills or managed skill directory that init removed, never its target, to write real directories; [] when none), claude_md: written|kept, adopted (the names this run moved), left_behind, notes (sentences for the user, also printed to stderr: PACE_HOME or GARMINTOKENS winning over the folder, an unfinished adopt (into this folder or another), or default data the folder does not use; [] when none and with --adopt)}.", "keyed": "none", "args": ["[DIR]"], "flags": ["--adopt"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan new", "help": "Start a new plan; the current one is archived to $PACE_HOME/plans/.", "keyed": "none", "args": [], "flags": ["--name", "--goal", "--event-date"], "required_flags": ["--name"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan show", "help": "Plan meta, all blocks and the sessions in the range (default: 7 days back, 28 ahead).", "keyed": "none", "args": [], "flags": ["--from", "--to", "--past", "--ahead"], "default_fields": [], "series": [], "ttl_s": 0},
-    {"name": "plan status", "help": "Planned vs done for a range (default: 7 days back, 7 ahead): sessions matched to Garmin activities (derived status done, modified, missed, unconfirmed, rest), unplanned activities, totals. Effort (RPE, feel) costs one Garmin call per activity, cached one day; --no-effort skips it.", "keyed": "date", "args": [], "flags": ["--from", "--to", "--past", "--ahead", "--no-effort", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
+    {"name": "plan status", "help": "Planned vs done for a range (default: 7 days back, 7 ahead): sessions matched to Garmin activities (derived status done, modified, missed, unconfirmed, rest), unplanned activities, totals. Effort (RPE, feel) costs one Garmin call per activity, cached 10 minutes for activities of the last 48 hours, else one day; --no-effort skips it. effort_error {code, message}, present only when an effort read failed: rpe and feel may be null though set on Garmin.", "keyed": "date", "args": [], "flags": ["--from", "--to", "--past", "--ahead", "--no-effort", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
     {"name": "plan meta", "help": "Set a plan field (name, goal, event_date).", "keyed": "none", "args": ["KEY", "VALUE"], "flags": [], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan block add", "help": "Add a block; ids are b1, b2, ...", "keyed": "none", "args": [], "flags": ["--name", "--phase", "--start", "--end", "--focus"], "required_flags": ["--name", "--phase", "--start", "--end"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan block set", "help": "Change a block; only the given fields change.", "keyed": "none", "args": ["ID"], "flags": ["--name", "--phase", "--start", "--end", "--focus"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
@@ -262,7 +274,7 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
     {"name": "plan remove", "help": "Delete sessions; refused for any with a Garmin workout.", "keyed": "none", "args": ["ID..."], "flags": [], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "plan push", "help": "Upload and schedule sessions on Garmin (workout named 'pace: <name>'); unchanged pushed sessions are skipped unless --force; past sessions are refused.", "keyed": "none", "args": ["ID..."], "flags": ["--force", "--dry-run"], "default_fields": [], "series": [], "ttl_s": 0, "write": True},
     {"name": "plan unpush", "help": "Delete the sessions' workouts from Garmin (404 counts as done); the sessions stay, planned; refused when both the session date and the date its workout was pushed to are past.", "keyed": "none", "args": ["ID..."], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0, "write": True},
-    {"name": "zones show", "help": "Current LT1 and LT2 records with provenance, expired (per threshold), derived zones (rule lt-5z-v1), all records (current_for), candidates, due (estimate, field_test per threshold, reasons), hr_max, the alpha1 (h4) status, the watch's HR zones (garmin; null when unreadable) and in_sync. Two Garmin reads: the activity list for the due rule and the watch zones (cached).", "keyed": "none", "args": [], "flags": ["--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
+    {"name": "zones show", "help": "Current LT1 and LT2 records with provenance, expired (per threshold), derived zones (rule lt-5z-v1), all records (current_for), candidates, due (estimate, field_test per threshold, reasons), hr_max, the alpha1 (h4) status, the watch's HR zones (garmin; null when unreadable, garmin_error then says why) and in_sync. Two Garmin reads: the activity list for the due rule and the watch zones (cached).", "keyed": "none", "args": [], "flags": ["--no-cache"], "default_fields": [], "series": [], "ttl_s": 600},
     {"name": "zones estimate", "help": "Estimate LT1 and LT2 from recent runs (critical speed, HR-speed regression, alpha1, HR drift). Hard cap --max-calls on Garmin calls: the rest is deferred and the estimate logged as partial; a cold run takes up to about 4 minutes (use a 10-minute timeout), near-instant from cache. Always appends a summary to the local estimates log and raises hr_max; --save also stores a full record (source estimate); records never become current without `zones accept`. H4 runs report dropped_coupling and dropped_step (alpha1 windows dropped for coupling or step interference); an H4 marked unreliable by this same estimate keeps its values with flags [alpha1_unreliable] and is not combined into lt1.", "keyed": "none", "args": [], "flags": ["--weeks", "--max-calls", "--include-wrist", "--retry-h4", "--save", "--no-cache"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "zones analyze", "help": "Analyze a field-test run: drift (F1, LT1 HR and pace), time_trial (F2, LT2) or ramp (F3, alpha1 steps; needs the FIT file, downloaded once), or an all-out effort the user or coach marks with race (R, LT2; --laps A-B selects the effort laps, 1-based inclusive, else the whole activity, refused when its first or last lap looks like a warm-up or cool-down; by moving time: 120-1200 s a critical-speed point, CS from the stored efforts and Garmin PRs of the last 16 weeks or a single-effort range from 600 s, else status point_only, LT2 HR from H2 at CS, flagged extrapolated above H2's top speed and null above 1.1x; 1200-3600 s the F2 rules; above 3600 s status check_only; below 120 s bad_args; --save also stores a 120-1200 s effort in zones.json efforts). Needs laps for F2 and F3. Always raises hr_max (strap runs) and, for ramp, records the alpha1 gate outcome (ramp steps carry step_share; a step dominated by step interference is dropped, counted in dropped_step); --save also stores a field-test record, refused (bad_args, the verdict and next test in the message) for an F1 that is not 'at LT1' with even pace, a rejected F2 or an unusable or unbracketed F3.", "keyed": "id", "args": ["ACTIVITY_ID"], "flags": ["--test", "--laps", "--treadmill", "--save", "--no-cache"], "required_flags": ["--test"], "default_fields": [], "series": [], "ttl_s": 0, "local_write": True},
     {"name": "zones test-workout", "help": "Workout DSL for a field test (drift, time_trial, ramp), targets from the current LT1 record or the newest estimate; add it to the plan. No Garmin call.", "keyed": "none", "args": ["KIND"], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
@@ -331,20 +343,25 @@ def build_schema(group: str | None) -> dict[str, Any]:
                    "chart": "PNG charts: volume, plan, recovery, sleep, weight, intensity, activity.",
                    "export": "Dashboard export: run the recipe of read commands and write the bundle file.",
                    "init": "Athlete folders: create or refresh one; adopt the default data.",
-                   "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed.",
+                   "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed; list what waits.",
+                   "serve": "Dashboard server: the page on the athlete's own devices; the athlete runs it, never the coach.",
                    "sync": "Sync rides from other apps (MyWhoosh built in) into Garmin Connect: sources, enable, run.",
                    "zones": "Lactate thresholds and zones: estimate from history, analyze field tests, record, accept (local file); push to the watch."},
         "commands": commands,
         "export": {"recipe_path": "$PACE_HOME/dashboard/recipe.json", "bundle_path": "$PACE_HOME/dashboard/bundle.json",
                    "recipe_version": RECIPE_VERSION, "refused_flags": list(EXPORT_REFUSED_FLAGS),
-                   "max_calls_default": EXPORT_MAX_CALLS, "max_seconds_default": EXPORT_MAX_SECONDS},
+                   "max_calls_default": EXPORT_MAX_CALLS, "max_seconds_default": EXPORT_MAX_SECONDS,
+                   "layout_sections": list(SECTIONS), "layout_views": list(VIEWS)},
         "requests": {"collection": preq.COLLECTION, "log_path": f"$PACE_HOME/{preq.LOG_NAME}",
                      "ops": {op: {"params": list(preq.PARAMS[op]), "required": list(preq.REQUIRED[op])}
                              for op in preq.OPS},
                      "rule": "effort.set needs rpe or feel or both", "rpe_range": [1, 10], "feel": list(FEEL_LEVELS),
                      "kg_range": list(preq.KG_RANGE), "max_age_days": preq.MAX_AGE_DAYS,
                      "max_ahead_days": preq.MAX_AHEAD_DAYS, "id_pattern": preq.ID_PATTERN,
-                     "max_attempts": preq.MAX_ATTEMPTS, "max_failing_days": preq.MAX_FAILING_DAYS,
+                     "max_attempts": preq.MAX_ATTEMPTS,
+                     "attempt_spacing_hours": int(preq.ATTEMPT_SPACING.total_seconds() // 3600),
+                     "max_failing_days": preq.MAX_FAILING_DAYS,
+                     "max_failing_gap_hours": int(preq.MAX_FAILING_GAP.total_seconds() // 3600),
                      "max_calls": preq.MAX_CALLS, "max_seconds": preq.MAX_SECONDS,
                      "refused_codes": list(preq.REFUSED_CODES), "statuses": list(preq.STATUSES)},
         "folder": {"data_dir": ".pace", "marker": ".pace/folder.json", "token_store": ".pace/garmin",
@@ -386,7 +403,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
 
 def schema(group: str | None = typer.Argument(None, help="Restrict to one group.")) -> None:
     """Machine-readable manifest of every command, flag, unit and error code."""
-    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "sync", "zones"}
+    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "serve", "sync", "zones"}
     if group is not None and group not in known:
         fail("schema", PaceError("bad_args", f"Unknown group {group!r}. Groups: {', '.join(sorted(known))}."))
 

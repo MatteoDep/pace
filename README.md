@@ -2,6 +2,7 @@
 
 Machine-first CLI for Garmin Connect, built to be driven by an LLM coach.
 Every invocation prints exactly one compact JSON envelope on stdout; humans are not the audience.
+The exception is `pace serve`, which runs [the dashboard page](#dashboard-on-your-own-devices) until you stop it.
 
 ## Getting started
 
@@ -34,9 +35,17 @@ Outside any athlete folder, pace uses `~/.pace` and `~/.garminconnect`.
 uv tool upgrade pace-cli
 ```
 
-When you next start the coach in your folder, it offers to run `pace init` to refresh the copied skills.
+Then run `pace init` in your athlete folder to refresh the copied skills; the coach also offers this when you next start it.
 `pace init` replaces the `pace` and `dash` skills when they differ from the installed version and leaves your other skills and your `CLAUDE.md` alone.
 If `.claude` or `.claude/skills` is a symlink, `pace init` replaces the link with a real directory, so the skills and settings it pointed to are no longer in the folder (the target itself is untouched); the result lists such links in `replaced_links`.
+
+If you run the [dashboard server](#dashboard-on-your-own-devices), restart it too:
+
+```bash
+systemctl --user restart pace-serve
+```
+
+Until then the server runs its old code, and when the update added or removed page files, phones keep the page they have.
 
 ### Moving to a new machine
 
@@ -114,6 +123,7 @@ pace zones push --dry-run
 pace load --weeks 8 --weeks-ahead 4
 pace export
 pace requests apply requests.json --dry-run
+pace requests list
 pace chart volume --metric hours
 pace chart plan --past 14 --ahead 14
 pace chart recovery --past 28
@@ -130,7 +140,7 @@ Run `pace gear list`, then `pace gear activities <uuid>` once per shoe, then `pa
 To change shoes, `gear link` the new one first, then `gear unlink` the old one.
 
 Writes to Garmin require explicit user confirmation in the coaching skill; the CLI itself has no `--yes`.
-The one exception is `pace requests apply`, where the athlete's press on the dashboard page is the confirmation.
+The one exception is `pace requests apply`, where the athlete's press on the dashboard page is the confirmation; `pace serve` runs it for presses made on its own page.
 A cold `pace zones estimate` takes up to about 4 minutes (the 40-call cap at 10 calls a minute); use a 10-minute shell timeout.
 A cold `pace export` with the default recipe took a little over 4 minutes (its time budget is 8); use a 10-minute shell timeout there too.
 `pace cache clear` does not clear `$PACE_HOME/fit/` (derived FIT data for the zones methods).
@@ -161,6 +171,147 @@ The coach and `/dash` sync the enabled sources for you, and tell you about rides
 `pace sync sources` lists the sources and their state.
 Other apps can be added as plugins: see `docs/PLUGINS.md`.
 
+## Dashboard on your own devices
+
+The training dashboard is a web page, and an athlete folder uses one of two versions of it.
+The first is a claude.ai page that the coach makes and a Claude session has to refresh.
+The second is served by your own computer with `pace serve`, and you open it on your phone through [Tailscale](https://tailscale.com/).
+`pace serve` refreshes the data and writes your presses (shoe, RPE and feel, weigh-ins) to Garmin without a session.
+It works only while the computer is on and awake, and under WSL only while WSL runs.
+
+### Setting it up
+
+You do these steps yourself; the coach never starts the server or runs Tailscale commands.
+
+1. Try it by hand, from your athlete folder:
+
+   ```bash
+   cd ~/training
+   pace serve
+   ```
+
+   Open `http://localhost:8788/` on the same computer.
+   The first export can take a few minutes.
+   Stop the server with Ctrl-C before the next step: it must not run twice for the same folder.
+
+2. Run it as a systemd user service.
+   macOS has no systemd: run `pace serve` in a terminal there, or write a launchd job for it.
+   Under WSL, first make sure that systemd is on: put `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown` from Windows, which stops everything running in WSL.
+   Save this as `~/.config/systemd/user/pace-serve.service`, with your athlete folder as `WorkingDirectory`:
+
+   ```ini
+   [Unit]
+   Description=Training dashboard (pace serve)
+
+   [Service]
+   WorkingDirectory=%h/training
+   ExecStart=%h/.local/bin/pace serve
+   Restart=always
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   Then start it, and let it run while you are not logged in:
+
+   ```bash
+   systemctl --user daemon-reload
+   systemctl --user enable --now pace-serve
+   loginctl enable-linger
+   ```
+
+   `systemctl --user status pace-serve` shows whether it runs, and `journalctl --user -u pace-serve` shows its log.
+   The service does not read your shell's profile, so if you set `PACE_HOME` or `GARMINTOKENS` there, add an `Environment=` line for each.
+
+   WSL stops an idle distribution (after 15 seconds by default) and an idle virtual machine (after 60 seconds), even while systemd services run.
+   To change that, edit `%UserProfile%\.wslconfig` on Windows: `instanceIdleTimeout=-1` under `[general]` turns the first off.
+   `vmIdleTimeout` under `[wsl2]` sets the second in milliseconds; you need it only if the virtual machine still stops with `instanceIdleTimeout=-1` set.
+   The change takes effect after `wsl --shutdown`.
+   Start WSL again after that, and once after each start of Windows: the server does not run before.
+
+3. Give your devices an HTTPS address for it.
+   Install Tailscale on the phone and on the computer (under WSL, inside WSL), and turn on MagicDNS and HTTPS certificates for your tailnet in the Tailscale admin console.
+   The names of the computer and the tailnet then appear in public certificate logs.
+   Then run, with `sudo` if Tailscale asks for it:
+
+   ```bash
+   tailscale serve --bg --https=8443 8788
+   tailscale serve status
+   ```
+
+   `--bg` keeps the address after a restart of the computer.
+   It looks like `https://box.example-tailnet.ts.net:8443/`.
+   The number after `--https=` must differ from the port of `pace serve` (8788, or your `--port`), or the server refuses your devices.
+
+4. Open that address in Chrome on the phone, then choose "Add to Home screen" in the menu.
+
+5. Tell the coach that you use this page.
+   If you have no claude.ai page, set the address now, in your athlete folder:
+
+   ```bash
+   pace diary set dashboard.url https://box.example-tailnet.ts.net:8443/
+   ```
+
+   If you have one, see [Switching from the claude.ai page](#switching-from-the-claudeai-page) first.
+
+### Who can open it
+
+Without `--user`, every user of your tailnet can see the page and write to your Garmin account through it, including someone you shared the computer with.
+If that is anyone but you, add `--user you@example.com` to the `ExecStart` line, with your Tailscale login exactly as Tailscale shows it, and repeat `--user` for each other person you let in.
+After a change of the unit file, run `systemctl --user daemon-reload` and `systemctl --user restart pace-serve`.
+Tagged devices are always refused, because they have no user login.
+
+Use only the HTTPS (or HTTP) mode of Tailscale Serve.
+Never use a TCP forward (`--tcp` or `--tls-terminated-tcp`, with `tailscale serve` or `tailscale funnel`): it does not say who is calling, so anyone who reaches it can pass as the computer itself.
+Funnel in its HTTPS mode, which opens an address to the internet, is refused by the server.
+
+### What to expect on the phone
+
+- The data refreshes every hour while the computer is awake, and when you open the page more than 15 minutes after the last refresh.
+  The page also gets new data after a press is applied, and has a Refresh button.
+- Without the computer, the page opens with its last data and says that it is offline.
+- A press made offline waits on the phone.
+  Chrome tries to send it in the background for about 20 minutes, and after that it goes out the next time you open the page.
+  Other browsers may send only while the page is open.
+- A press that Garmin keeps failing is refused after about 12 hours at the earliest, and the page shows why.
+- Clearing the site's data in the browser also removes presses that were not sent yet.
+- When the Garmin login has expired, the page shows the command to run on the computer.
+
+The page's sections come from the dashboard recipe; ask the coach to add, hide or move one.
+
+### Switching from the claude.ai page
+
+The claude.ai page keeps working as before until you change `dashboard.url`, so you can try the new page first.
+Check these four things from the phone:
+
+1. A press has reached Garmin.
+2. A press made offline has arrived later.
+3. The page opens while the server is stopped (`systemctl --user stop pace-serve`, then `start` again).
+4. An hourly refresh has happened by itself.
+
+Then switch:
+
+1. Run `/dash`, then open the claude.ai page.
+   Go on only when it shows nothing pending, in the settings panel too; otherwise run `/dash` again later.
+   Stop any `/loop` that runs `/dash`.
+2. Change the address in your athlete folder, or ask the coach to:
+
+   ```bash
+   pace diary set dashboard.url https://box.example-tailnet.ts.net:8443/
+   ```
+
+3. From now on use only the new page: nothing applies presses made on the old one.
+   You can delete the old page when you no longer want it; the coach does that only if you ask.
+
+### Stopping it
+
+```bash
+systemctl --user disable --now pace-serve
+tailscale serve --https=8443 off
+```
+
+If you stop for good, also run `pace diary unset dashboard.url` in your athlete folder, or set it back to the address of your claude.ai page.
+
 ## Claude Code skills
 
 The skills live in `pace/skills/` and ship in the wheel.
@@ -170,6 +321,7 @@ The `pace` skill loads when you talk about training or your Garmin data.
 
 `/dash` is optional.
 It applies the dashboard page's pending requests and settings and refreshes the dashboard, without a coach session.
+With the page of `pace serve` you do not need it: the server does this by itself, and `/dash` only syncs rides and exports new data.
 It runs on Haiku in its own context and asks nothing, so it also works from a phone through Remote Control.
 `/loop 1h /dash` (any interval) runs it on a schedule while the session stays open and the computer awake.
 Each run costs a Haiku run, a short reply turn on the session's model and about 14 Garmin calls, even when nothing changed.

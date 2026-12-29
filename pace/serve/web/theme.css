@@ -1,0 +1,62 @@
+/* Every variable the page uses, light and dark. The series colors are checked with a palette validator
+   (color blindness, contrast) against --color-bg and --color-panel of each mode. */
+:root {
+  color-scheme: light dark;
+
+  --font-anthropic-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-anthropic-serif: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+  --cds-font-size-caption: 0.8125rem;
+  --cds-font-size-body: 1rem;
+  --cds-font-size-heading: 1.25rem;
+  --cds-font-size-title: 1.75rem;
+  --cds-font-weight-medium: 550;
+  --cds-gap-xs: 4px;
+  --cds-gap-sm: 8px;
+  --cds-gap-md: 16px;
+  --cds-gap-lg: 28px;
+  --cds-pad-md: 12px;
+  --cds-pad-lg: 16px;
+  --cds-radius: 8px;
+
+  --color-bg: #ffffff;
+  --color-panel: #f6f6f4;
+  --color-border-line: #deded9;
+  --color-fg: #191919;
+  --color-fg-muted: #5e5e5a;
+  --color-ok: #006c10;
+  --color-bad: #b8292a;
+  --color-warn: #855300;
+  --cds-border: var(--color-border-line);
+  --cds-text-secondary: var(--color-fg-muted);
+  --cds-surface-popover: #ffffff;
+  --cds-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.14);
+  --cds-chart-grid: #e8e8e4;
+  --cds-chart-axis: #b5b5af;
+  --cds-chart-reference: #8a8a85;
+  --cds-series-1: #257de0;
+  --cds-series-2: #dd5f1e;
+  --cds-series-3: #00957a;
+  --cds-series-4: #b57c00;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-bg: #191919;
+    --color-panel: #232323;
+    --color-border-line: #3a3a38;
+    --color-fg: #efefef;
+    --color-fg-muted: #a6a6a2;
+    --color-ok: #4cc55e;
+    --color-bad: #f08081;
+    --color-warn: #e8b04a;
+    --cds-surface-popover: #2c2c2b;
+    --cds-shadow-popover: 0 4px 16px rgb(0 0 0 / 0.5);
+    --cds-chart-grid: #30302f;
+    --cds-chart-axis: #5c5c59;
+    --cds-chart-reference: #85857f;
+    --cds-series-1: #338ced;
+    --cds-series-2: #e76624;
+    --cds-series-3: #00a888;
+    --cds-series-4: #d28e05;
+  }
+}

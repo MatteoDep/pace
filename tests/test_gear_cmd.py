@@ -98,3 +98,12 @@ def test_gear_reads_normalise_uuid_case(fake_api) -> None:
     fake_api["resp"] = []
     doc = _doc(runner.invoke(app, ["activities", U.upper()]))
     assert doc["args"]["gear_uuid"] == U and fake_api["calls"][0][:2] == ("get_gear_activities", (U,))
+
+
+def test_activities_are_cached_for_hours(fake_api) -> None:
+    fake_api["resp"] = []
+    assert runner.invoke(app, ["activities", U]).exit_code == 0
+    cache = Cache()
+    [(ttl,)] = cache._conn.execute("SELECT ttl FROM cache WHERE key LIKE 'get_gear_activities:%'").fetchall()
+    cache.close()
+    assert ttl == 21600
