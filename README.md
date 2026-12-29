@@ -195,6 +195,8 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
    Stop the server with Ctrl-C before the next step: it must not run twice for the same folder.
 
 2. Run it as a systemd user service.
+   macOS has no systemd: run `pace serve` in a terminal there, or write a launchd job for it.
+   Under WSL, first make sure that systemd is on: put `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown` from Windows, which stops everything running in WSL.
    Save this as `~/.config/systemd/user/pace-serve.service`, with your athlete folder as `WorkingDirectory`:
 
    ```ini
@@ -220,9 +222,11 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
 
    `systemctl --user status pace-serve` shows whether it runs, and `journalctl --user -u pace-serve` shows its log.
    The service does not read your shell's profile, so if you set `PACE_HOME` or `GARMINTOKENS` there, add an `Environment=` line for each.
-   Under WSL, systemd must be on: put `systemd=true` under `[boot]` in `/etc/wsl.conf` and run `wsl --shutdown` from Windows once.
-   The service does not keep WSL running.
-   macOS has no systemd: run `pace serve` in a terminal there, or write a launchd job for it.
+
+   WSL stops an idle distribution (after 15 seconds by default) and an idle virtual machine (after 60 seconds), even while systemd services run.
+   To change that, edit `%UserProfile%\.wslconfig` on Windows: `instanceIdleTimeout=-1` under `[general]` turns the first off, and `vmIdleTimeout` under `[wsl2]` sets the second in milliseconds.
+   The change takes effect after `wsl --shutdown`.
+   You also have to start WSL once after Windows starts.
 
 3. Give your devices an HTTPS address for it.
    Install Tailscale on the phone and on the computer (under WSL, inside WSL), and turn on MagicDNS and HTTPS certificates for your tailnet in the Tailscale admin console.
@@ -238,6 +242,15 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
    It looks like `https://box.example-tailnet.ts.net:8443/`.
 
 4. Open that address in Chrome on the phone, then choose "Add to Home screen" in the menu.
+
+5. Tell the coach that you use this page.
+   If you have no claude.ai page, set the address now, in your athlete folder:
+
+   ```bash
+   pace diary set dashboard.url https://box.example-tailnet.ts.net:8443/
+   ```
+
+   If you have one, see [Switching from the claude.ai page](#switching-from-the-claudeai-page) first.
 
 ### Who can open it
 
@@ -276,7 +289,9 @@ Check these four things from the phone:
 
 Then switch:
 
-1. Run `/dash` one last time, so nothing is left waiting on the claude.ai page, and stop any `/loop` that runs it.
+1. Run `/dash`, then open the claude.ai page.
+   Go on only when it shows nothing pending, in the settings panel too; otherwise run `/dash` again later.
+   Stop any `/loop` that runs `/dash`.
 2. Change the address in your athlete folder, or ask the coach to:
 
    ```bash
@@ -292,6 +307,8 @@ Then switch:
 systemctl --user disable --now pace-serve
 tailscale serve --https=8443 off
 ```
+
+If you stop for good, also run `pace diary unset dashboard.url` in your athlete folder, or set it back to the address of your claude.ai page.
 
 ## Claude Code skills
 

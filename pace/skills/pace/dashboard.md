@@ -8,7 +8,7 @@ The profile's `dashboard.url` (`pace diary show`) decides; a folder uses one pag
 |---|---|
 | `https://claude.ai/...` | you and `/dash`: every section from "The claude.ai page" on |
 | `https://<host>.<tailnet>.ts.net[:port]/` | the server (`pace serve`, run by the athlete): only this section |
-| unset | nobody: offer either, an artifact (Create) or `pace serve`, which the athlete sets up (https://github.com/MatteoDep/pace/blob/master/README.md#dashboard-on-your-own-devices) |
+| unset | nobody: offer either, an artifact (Create) or `pace serve`, which the athlete sets up (https://github.com/MatteoDep/pace/blob/master/README.md#dashboard-on-your-own-devices); once they give you its address, `pace diary set dashboard.url <address>` |
 
 With a `ts.net` address:
 - Refresh, wherever a skill asks for one: `pace export` with a 10-minute timeout, nothing to upload and no page to check; the page picks up the new file.
@@ -17,7 +17,7 @@ With a `ts.net` address:
 - Settings: the page writes them to the diary at once; a change made in conversation is `pace diary set` alone.
 - Requests: the server applies them; `pace requests list` shows what waits (`waiting`) and what became of the last 50 (`outcomes`).
   Never write a `waiting` request to Garmin yourself, nor run `pace requests apply`: it would be done twice.
-  When the athlete now gives another value for the same thing, write it only once the request has left `waiting`, or the older press overwrites it.
+  When the athlete now gives another value for the same thing, the older press would overwrite yours: run `pace requests list` again after a minute, and write once the request has left `waiting`; if it still waits, do not write, say so, and suggest pressing the new value on the page (requests run in press order, and a later one never passes an earlier failed one).
 - Never open the page's address to read data: use `pace export`, `pace requests list` and the other commands.
 - When the page does not open or its data is old, say so and point to the README link above; the server is the athlete's to start.
 
@@ -27,11 +27,14 @@ Add, hide or move a part of this page, on the athlete's request only: edit `layo
    An item is the name of one of the built-in sections: `week`, `weekly_chart`, `plan`, `health`, `predictions`, `activities`.
    Or it is a view of one dataset: `{"title": "Sleep", "dataset": "sleep", "view": "line", "x": "date", "y": ["score"]}`, with view `"line"` or `"bar"`; a `"table"` takes `"columns": [...]` in place of `x` and `y`.
    In a recipe without a `layout`, list the built-in ones too when you add a view: what is not listed is hidden.
-3. `pace export --check`, then Refresh; record a diary `note` with what changed and why.
+3. `pace export --check`, then Refresh.
+   The check does not catch a wrong column path, which gives null: for a new dataset look at `stale` and `rows` in the summary, and at its values with `jq -c '.datasets["<id>"].rows[-3:]' PATH` (`path` of the summary).
+4. Record a diary `note` with what changed and why.
 Another kind of chart or another design is a change to pace itself: say so.
 
 Switching from the claude.ai page, on the athlete's request, once they say the README's four checks passed:
 1. Apply what still waits on the artifact (Settings and Requests below), or let `/dash` do it.
+   Go on only when `data/requests/pending` and `data/settings-pending` are both empty; otherwise (a failed request, "busy", an expired login) try again later.
 2. `pace diary set dashboard.url <address>`, then Refresh as above.
 Until step 2 the claude.ai page is the one in use, and requests in `pace requests list` are the server's all the same.
 Never delete the artifact on your own: only when the athlete asks for it, after the switch.

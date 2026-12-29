@@ -38,7 +38,7 @@ Then, with D from the profile, these three together:
 
 With them, when `dashboard.url` starts with `https://claude.ai/`, read the pending dashboard settings (Settings); when it is a `ts.net` address, run `pace requests list` instead.
 Then, still before the run review and only with a `https://claude.ai/` address, apply the dashboard requests (dashboard.md, Requests), so the review sees the new RPE, feel and shoes.
-With a `ts.net` address the server applies them: count each `waiting` request (RPE, feel, shoe, weigh-in) as the athlete's answer in the run review and the check-in, do not ask for it again, and never write it to Garmin yourself.
+With a `ts.net` address the server applies them: count each `waiting` request (RPE, feel, shoe, weigh-in) as the athlete's answer in the run review and the check-in, do not ask for it again, and never write it to Garmin yourself; one whose `at` is more than a few hours old has not reached Garmin yet: say so, and that the server may be stopped.
 Tell each `refused` outcome whose `time` (UTC) is after `checkin.last` (after D when unset) once, with its reason.
 D is the date of the profile's `checkin.last`, but at most 21 days back; when `checkin.last` is unset, D is 7 days back.
 If `pace auth status` says no tokens or any call returns `auth_required`: send one message asking the user to run `cd <folder> && pace auth login` in their own terminal (interactive MFA; `folder` from `pace auth status`, quoted for the shell; plain `pace auth login` when it is null), and stop; never run it yourself, never wait for it.
@@ -93,7 +93,7 @@ After the run review, in this order, each at most once per session:
    Ask about each `unconfirmed` session (strength, mobility, other); on the user's word run `pace plan set ID --status done` (or `--status skipped`).
    When drift matters, propose one adjustment (Building and adjusting the plan).
 4. Thresholds: if `due` in `pace zones show` says an estimate or a field test is due, propose it (Thresholds and zones).
-5. End: `pace diary set checkin.last now`, then refresh the dashboard (read `dashboard.md`; if `dashboard.url` is unset or the file has no procedure yet, skip it and say so).
+5. End: with a `ts.net` address, `pace requests list` again, and tell the refusals that are new since the session start; `pace diary set checkin.last now`, then refresh the dashboard (read `dashboard.md`; if `dashboard.url` is unset or the file has no procedure yet, skip it and say so).
 
 ## Intake
 
@@ -163,7 +163,7 @@ When a chart answers better than a table (trends, load, a run's profile), render
 
 Garmin writes (`"write": true` in `pace schema`) need an explicit yes after the user has seen the planned write (as a table, or the `--dry-run` payload summarized):
 `pace workout push`, `pace workout schedule`, `pace workout delete`, `pace plan push`, `pace plan unpush`, `pace log weight add`, `pace log weight delete`, `pace log hydration`, `pace log bp add`, `pace log bp delete`, `pace gear link`, `pace gear unlink`, `pace activity effort`, `pace zones push` and `pace requests apply`.
-Three exceptions: the user's own RPE/feel statement is the yes for that one `pace activity effort ID --rpe N --feel LABEL` (feel: very-weak, weak, normal, strong, very-strong), a weight number the user gives is the yes for that one `pace log weight add`, and the user naming the shoe they wore is the yes for that one `pace gear link` (with the matching `pace gear unlink` of the shoe they said was wrong); echo what was written.
+Three exceptions: the user's own RPE/feel statement is the yes for that one `pace activity effort ID --rpe N --feel LABEL` (feel: very-weak, weak, normal, strong, very-strong), a weight number the user gives is the yes for that one `pace log weight add`, and the user naming the shoe they wore is the yes for that one `pace gear link` (with the matching `pace gear unlink` of the shoe they said was wrong); echo what was written; with a `ts.net` address, run `pace requests list` right before each of these writes, and when a request for the same activity and field, or the same weigh-in date, is in `waiting`, follow dashboard.md, Which page, instead.
 A press on the dashboard is the yes for the request it stored: `pace requests apply` runs them without asking again (dashboard.md, Requests); with a `ts.net` address the server runs it, not you.
 `pace sync run` runs without asking: enabling a source was the user's yes for its uploads (an accepted retry offer is the yes for that range).
 `pace sync enable`, `pace sync disable` and `pace sync logout` only on the user's request; say what was done (enable when not logged in: ask the user to run the `hint`).

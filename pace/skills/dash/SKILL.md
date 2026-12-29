@@ -33,6 +33,7 @@ A request document goes into the list only when its `op` is `shoe.set`, `effort.
 
 1. In parallel: `pace diary show --limit 1` (for `dashboard.url` and the settings `checkin.weight_days`, `checkin.gear` and `units`), Read `../pace/dashboard.md`, and `pace sync run` with a 5-minute timeout (rides from other apps, uploaded to Garmin; nothing enabled is fine).
    When `dashboard.url` is a `ts.net` address (the athlete's own server, which applies requests and settings itself): run `pace export` with a 10-minute timeout, skip steps 2 to 6, and reply; when the export is "busy", run it once more.
+   When `dashboard.url` is unset: reply that no dashboard is set, with the sync parts of Reply, and stop.
 2. In parallel, on the artifact at `dashboard.url`: ArtifactData list `data/requests/pending`, get `data/settings-pending`, list `datasets`, get `data/settings-current`; Artifact list with `scope: "assets"`.
 3. In parallel, and with nothing pending go on to step 4:
    - Requests per dashboard.md, Requests, with the list on stdin: `pace requests apply -` with a 5-minute timeout and a quoted heredoc (delimiter `PACE_REQ_JSON`) holding the list as one line of compact JSON.

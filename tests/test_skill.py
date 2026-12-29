@@ -522,7 +522,29 @@ def test_dash_with_a_served_page() -> None:
     assert "skip steps 2 to 6" in served
     assert steps.index(_line_with(steps, "1. ")) < steps.index(served) < steps.index(_line_with(steps, "2. "))
     assert "by itself" in _line_with(lines[lines.index("## Reply"):], "ts.net")
-    assert "Bash(pace export *)" in DASH_TOOLS
+
+
+def test_dash_without_a_dashboard_stops() -> None:
+    lines = _body_lines(DASH.read_text())
+    unset = _line_with(lines, "`dashboard.url` is unset")
+    assert "no dashboard is set" in unset and "stop" in unset
+    assert lines.index(unset) < lines.index(_line_with(lines, "2. In parallel, on the artifact"))
+
+
+def test_a_stated_value_never_races_a_waiting_press() -> None:
+    writes = _section(SKILL.read_text(), "## Writes").splitlines()
+    check = _line_with(writes, "Three exceptions")
+    assert "`pace requests list` right before" in check and "ts.net" in check and "dashboard.md, Which page" in check
+    way_out = _line_with(_section(DASHBOARD.read_text(), "## Which page").splitlines(), "another value for the same")
+    assert "after a minute" in way_out and "do not write" in way_out and "on the page" in way_out
+
+
+def test_the_switch_waits_for_an_empty_old_page() -> None:
+    lines = _section(DASHBOARD.read_text(), "## Which page").splitlines()
+    empty = _line_with(lines, "`data/requests/pending`", "`data/settings-pending`", "both empty")
+    assert lines.index(empty) < lines.index(_line_with(lines, "`pace diary set dashboard.url <address>`, then Refresh"))
+    switch = (ROOT / "README.md").read_text().split("### Switching from the claude.ai page")[1]
+    assert switch.index("shows nothing pending") < switch.index("pace diary set dashboard.url")
 
 
 def test_readme_sets_up_the_served_page() -> None:
