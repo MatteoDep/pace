@@ -41,6 +41,9 @@ The commands behind it (`pace sync run`, `pace requests apply`, `pace export`) a
 - One page or the other, per athlete folder.
 - The page is cached on the phone.
 - `pace serve`, one process.
+- Presses made offline are also sent in the background.
+- The old claude.ai page is deleted once the switch works.
+- The coach changes the page through the export's configuration, not through a copy of the page.
 - Refresh every hour while the computer is awake, when the page opens with data over 15 minutes old, and after each applied press.
 
 Everything below is a proposal, for the athlete to correct.
@@ -129,8 +132,24 @@ This week | Last week | Next session
 ...the sections of today's page, in the same order...
 ```
 
-A page at `$PACE_HOME/dashboard/page.html` replaces the shipped one for that folder; the coach copies the shipped page there when the athlete asks to change a view.
-A section missing from the bundle hides its part of the page.
+The page itself is code and ships with `pace`, so every folder gets its updates; there is no copy per folder.
+What differs per athlete is in the recipe file (`$PACE_HOME/dashboard/recipe.json`), which already says what data is exported and gets an optional `layout`, an ordered list of what the page shows:
+
+```json
+"layout": ["week", "weekly_chart", "plan", "health",
+           {"title": "Sleep score", "dataset": "sleep", "view": "line", "x": "date", "y": ["score"]},
+           "activities"]
+```
+
+- A name is a built-in section of today's page: leaving it out hides it, moving it moves it.
+- An object is a simple view of any dataset in the recipe: `line`, `bar` or `table`, with its columns.
+- Without `layout`, the page shows its built-in sections in today's order.
+- `pace export --check` validates it, and `pace export` puts it in the bundle, where the page reads it.
+- A section whose data is missing from the bundle is hidden.
+
+So a request like "add my sleep score" or "hide the race predictions" is one edit of the recipe by the coach.
+A new kind of chart or a new design is a change to the page's code in the `pace` repo.
+
 `plan` and `plan_blocks`, which the page shows and only the athlete's own recipe has, join the default recipe.
 
 ### On the phone
@@ -138,8 +157,17 @@ A section missing from the bundle hides its part of the page.
 The page installs as an app (manifest and service worker).
 The service worker tries the computer first and, after 3 seconds without an answer, uses its copy of the page, the state and the bundle.
 An offline page says so and shows the time of its data.
-Presses and settings changes are kept in the browser's storage until the server confirms it saved them, and are sent when the page opens, comes back to the front, or the connection returns.
-There is no sending while the page is closed: the browser cannot tell when the tailnet is reachable.
+Presses and settings changes are kept in the browser's storage (IndexedDB, which the service worker can read too) until the server confirms it saved them.
+They are sent at the first of these that reaches the computer:
+
+- the page is open, comes back to the front, or the connection returns;
+- Background Sync, with the page closed: Chrome tries when the phone has a network, then about 5 and 20 minutes later, and then gives up (Chromium's limits, checked on 2026-12-29);
+- Periodic Background Sync: at most every 12 hours, at times Chrome chooses, and only for the installed app.
+
+This covers a phone without signal and a short outage.
+With the computer off for hours, a press waits for the periodic try or for the next opening, since the phone cannot tell when the tailnet is reachable; the page shows it as waiting until then.
+The page and the service worker may send the same press at the same time, which the ids make harmless.
+Browsers without these features send only with the page open.
 Request ids are made on the phone at the press, so a repeated send is harmless.
 A change made offline still wins when it arrives late, even over a newer value: it was the athlete's own press, and the page lists what waits, with its time and a way to discard it.
 The copy holds training, weight and heart rate data; clearing the site's data in the browser removes it.
@@ -153,7 +181,7 @@ The copy holds training, weight and heart rate data; clearing the site's data in
 - These rules are tested through the real proxy too, with a false `Host`.
 - `--user LOGIN` (repeatable) limits access to those logins, for a tailnet with other people in it; the README says to use it there.
 - A `POST` needs `Content-Type: application/json` and an `Origin` that matches its `Host` (stops other web sites), and at most 64 KB.
-- The content security policy lets the page load from and talk to its own server only; inline scripts and styles stay allowed, since the page is one file that the coach edits. Text from Garmin is only ever set as text, never as HTML.
+- The content security policy lets the page load from and talk to its own server only; inline style attributes stay allowed, inline scripts do not. Text from Garmin and from the recipe is only ever set as text, never as HTML.
 - Errors in `/api/state` carry the messages too, since only the athlete reads them.
 
 ### Choosing the page
@@ -173,8 +201,10 @@ At session start settings are already in the diary, and the coach runs `pace req
 
 The server itself does not look at `dashboard.url`: it applies only presses made on its own page, so it can be tried before switching.
 
-To switch: run `/dash` once so nothing waits on the old page, set up and open the served page, then set `dashboard.url`.
-From then on nobody reads the presses of the old page, so the coach puts a "moved" line on it and turns off its forms; it is deleted only when the athlete asks.
+To switch: set up and open the served page, and try it.
+The switch works when, from the phone, a press has reached Garmin, a press made offline has arrived later, the page has opened with the server stopped, and an hourly refresh has run by itself.
+Then the old artifact is deleted for good: run `/dash` a last time so nothing waits on it, set `dashboard.url`, and delete it.
+Until then the old page stays in use as today.
 
 ## Errors
 
@@ -186,11 +216,11 @@ From then on nobody reads the presses of the old page, so the coach puts a "move
 
 ## Tests and docs
 
-- Tests for the four fixes above, the access rules, the pending file (restart, repeated ids, each kind of outcome), merging of asks, the wall-clock check, the settings route, and the `dashboard.url` rule. Jobs are faked; no test calls Garmin.
-- The page is checked in a real browser: online, offline with a press made there, and back online.
+- Tests for the four fixes above, the access rules, the pending file (restart, repeated ids, each kind of outcome), merging of asks, the wall-clock check, the settings route, the `layout` rules, and the `dashboard.url` rule. Jobs are faked; no test calls Garmin.
+- The page is checked in a real browser: online, offline with a press made there, back online, and the background send with the page closed (on the phone too).
 - Updated in the same change: README (setup and switching), `docs/CONTRACT.md`, `pace schema`, `dashboard.md`, the `pace` and `dash` skills, `tests/test_skill.py`.
 - The repo is public: examples use made-up names and ids, never the athlete's host, tailnet or Garmin ids.
 
 ## Left to the builder
 
-Module layout, the shapes inside `/api/state`, how the `dash` script recomputes, the browser storage used, the icon, and exact wording on the page.
+Module layout, the shapes inside `/api/state`, how the `dash` script recomputes, the names of the built-in sections, the icon, and exact wording on the page.
