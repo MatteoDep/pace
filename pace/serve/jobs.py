@@ -166,8 +166,6 @@ class Worker:
                 return False
             if self._retry_at is not None:
                 self._retry_wait = min(2 * self._retry_wait, REFRESH_S)
-            elif self._running is None and not self._asked - {"apply"}:  # the last refresh is over, and went well
-                self._retry_wait = RETRY_S
             self._attempt, self._retry_at = now, None
             # an old apply error with nothing waiting: the step runs no command and clears it
             self._ask("sync", "export", *(["apply"] if waits or self._errors.get("apply") else []))
@@ -206,6 +204,9 @@ class Worker:
             self._running = None
             if ok or errors:
                 self._errors[name] = errors
+            # no refresh is under way (a press may be queued) and the last one met no network failure
+            if self._retry_at is None and not self._asked - {"apply"}:
+                self._retry_wait = RETRY_S
         return True
 
     # the thread and its flags

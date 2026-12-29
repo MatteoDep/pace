@@ -295,6 +295,39 @@ def test_second_ask_during_a_refresh_does_not_reset_the_wait(w):
     assert _waits(w, 1)[0] >= 1200
 
 
+@pytest.mark.parametrize("pressed_during_the_export", [False, True])
+def test_press_failing_after_a_good_refresh_is_retried_after_10_minutes(w, pressed_during_the_export):
+    def press_fails():
+        _press()
+        w.answers[APPLY] = _ok([_result("failed", "network")])
+        w.worker.ask_press()
+
+    w.answers[SYNC] = _err("network")
+    w.worker.ask_refresh()
+    w.drain()
+    assert _waits(w, 3) == [600, 1200, 2400]
+    w.answers[SYNC] = _sync()
+    if pressed_during_the_export:
+        w.during[EXPORT] = press_fails
+    assert _waits(w, 1) == [3600]
+    if not pressed_during_the_export:
+        w.now += 300
+        press_fails()
+        assert w.drain() == [APPLY]
+    assert _waits(w, 1) == [600]
+
+
+def test_press_applied_during_an_outage_does_not_reset_the_wait(w):
+    w.answers[SYNC] = _err("network")
+    w.worker.ask_refresh()
+    w.drain()
+    assert _waits(w, 1) == [600]
+    _press()
+    w.worker.ask_press()
+    assert w.drain() == [APPLY, EXPORT]
+    assert _waits(w, 2) == [1200, 2400]
+
+
 def test_sync_stopped_by_the_network_retries_after_10_minutes(w):
     w.answers[SYNC] = _sync(stopped="network")
     w.worker.ask_refresh()

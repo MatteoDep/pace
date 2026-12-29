@@ -169,7 +169,7 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "(not written when the day already has a manual weigh-in within 100 g). FILE is a JSON list of {id, version, at, "
      "op, params} (- reads stdin), applied in `at` order. data lists per request {id, version, op, status (applied | "
      "refused | failed; planned with --dry-run), code, reason, did}. The applied log ($PACE_HOME/requests-applied.jsonl) "
-     "skips a request applied before and counts failures (the third, or any a week after the first, becomes refused). The run has a 30-call, 240 s "
+     "skips a request applied before and counts failures (the third, counted at least 6 hours apart, or any a week after the first, becomes refused). The run has a 30-call, 240 s "
      "budget, and a throttle or no answer from Garmin ends it: the remaining requests are failed, not attempted. "
      "--dry-run makes the validation reads and writes nothing, not even the log.",
      "keyed": "none", "args": ["FILE"], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0,
