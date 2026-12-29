@@ -823,6 +823,7 @@ Commands that catch per-item errors themselves (`plan status` effort, the due ch
 
 `pace requests apply FILE [--dry-run]` applies the requests the athlete made on the dashboard page.
 The page stores one document per press in the store collection `data/requests/pending`; the coach lists them and passes them as a JSON list of `{"id", "version", "at", "op", "params"}` (FILE, or `-` for stdin).
+Presses made on the page of `pace serve` never reach that store: the server saves them (Waiting requests) and runs this command itself, without `version`.
 Values come from a browser, so every one is checked in code before any Garmin call, and they reach the write functions as typed arguments, never through a shell.
 `pace schema` -> `requests` has the limits below as data.
 
@@ -921,6 +922,22 @@ These are checked before anything else, for every method and path, and a request
 
 Tailscale sets `Tailscale-User-Login` for users of the tailnet and removes a copy the caller sent; it is absent for Funnel and for tagged devices, so both are refused.
 
+Only the HTTP and HTTPS modes of Tailscale Serve set it: behind a TCP forward a caller who sends a local `Host` looks like this computer, so it must never be used.
+
+### Jobs
+
+One worker runs one step at a time, each as a `pace` subprocess in the server's directory and environment: `requests apply` (at most 5 minutes), `sync run` (5) and `export` (10).
+A waiting press goes before a queued sync or export.
+- After a press is saved, and at the start of the server: `requests apply` when something waits, then `export` when something was applied.
+- A refresh: `requests apply` when something waits, `sync run`, `export`.
+  It runs an hour after the last one was asked for, by the wall clock, so right after a computer that slept longer wakes, and on `POST /api/refresh`.
+  After a step that could not reach Garmin the next one comes sooner: after 10 minutes, doubling up to an hour while that goes on.
+- After a restart the time of the bundle file counts as the last refresh.
+
+A "busy" error is not shown, and the step runs again with the next refresh (the apply also with the next press).
+`dashboard.url` plays no part: the server applies only the presses made on its own page.
+Run one server per athlete folder.
+
 ### Routes
 
 | Route | Answer |
@@ -979,6 +996,7 @@ Until the next good answer it shows no error, running job or storage problem of 
 The service worker answers the page's own files from its copy and never answers `/api/`.
 A new version is copied completely or not at all, and then reloads an open page once, as soon as no form has unsaved input, hidden or not.
 When the browser holds a new version back, the page asks it up to 5 times to take over and then reloads once under the same conditions; if the version still waits, the page takes it at a later open.
+When that version takes over, the page may reload once more.
 Unsaved input is a typed weight or a changed date of the weigh-in, an open settings form that was changed, and a choice on a card that differs from what the card holds.
 The copies hold training and health data; clearing the site's data in the browser removes them, and with them what still waits.
 
