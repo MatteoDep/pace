@@ -134,6 +134,7 @@ class Worker:
         self._thread = threading.Thread(target=self._loop, name="pace-serve-worker", daemon=True)
 
     def start(self) -> None:
+        self._ask("apply")  # presses left from before a restart do not wait for the next refresh
         self._thread.start()
 
     def stop(self) -> None:
@@ -166,6 +167,8 @@ class Worker:
         return True
 
     def status(self) -> dict[str, Any]:
+        """What the page shows. `last_refresh` is when the last refresh was asked for, successful or not (after
+        a restart, the time of the bundle file); it is not the age of the data."""
         with self._changed:
             last = None if self._attempt is None else self._time(self._attempt).isoformat(timespec="seconds")
             return {"running": self._running, "last_refresh": last,
@@ -254,8 +257,10 @@ class Worker:
         return []
 
     def _sync(self) -> list[dict[str, Any]]:
-        errors = []
-        for source in self._pace(["sync", "run"])["sources"]:
+        result, errors = self._pace(["sync", "run"]), []
+        if result["stopped"] == "network":
+            self._retry_soon()
+        for source in result["sources"]:
             if source["status"] in SOURCE_ERRORS:
                 title, message = source["title"], source["message"] or source["status"]
                 errors.append({"code": source["status"], "hint": source["hint"],
@@ -268,6 +273,7 @@ class Worker:
             failure = ds["error"]
             if any(e["code"] == "network" for e in [*ds["errors"], *([failure] if failure else [])]):
                 self._retry_soon()
-            if ds["stale"] and ds["reason"] == "error":
+            # deferred with reason "error": a foreach dataset whose parent was deferred
+            if ds["stale"] and ds["reason"] == "error" and failure["code"] != "deferred":
                 errors.append({"code": failure["code"], "message": f"{name}: {failure['message']}", "hint": None})
         return errors

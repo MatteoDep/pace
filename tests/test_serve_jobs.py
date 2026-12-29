@@ -1,17 +1,21 @@
 """pace.serve.jobs: what runs, in which order, when it runs again, and what the page is told."""
 
+import asyncio
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
 from contextlib import suppress
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from pace import pagerequests as pr
+from pace.api import ApiError
 from pace.envelope import PaceError
 from pace.recipe import bundle_path
 from pace.serve import jobs, pending
@@ -66,6 +70,8 @@ class Harness:
         if cmd in self.during:
             self.during.pop(cmd)()
         answer = self.answers[cmd]
+        if callable(answer):
+            answer = answer(stdin)
         if isinstance(answer, Exception):
             raise answer
         return answer
@@ -97,8 +103,8 @@ def w(home):
     return Harness()
 
 
-def _press(rid="r1"):
-    pending.add([{**REQ, "id": rid}], date(2026, 12, 29))
+def _press(rid="r1", **params):
+    pending.add([{**REQ, "id": rid, "params": {**REQ["params"], **params}}], date(2026, 12, 29))
 
 
 # --- order and merging ----------------------------------------------------------------------
@@ -138,6 +144,24 @@ def test_press_refused_does_not_export(w):
 def test_press_already_settled_runs_nothing(w):
     w.worker.ask_press()
     assert w.drain() == []
+
+
+def test_press_waiting_from_before_a_restart_goes_at_once(w):
+    _press()
+    w.worker.start()
+    try:
+        _wait_for(lambda: w.calls == [APPLY, EXPORT])
+    finally:
+        w.worker.stop()
+
+
+def test_start_with_nothing_waiting_runs_no_command(w):
+    w.worker.start()
+    try:
+        _wait_for(lambda: w.worker.status()["running"] is None and not w.worker._asked)
+    finally:
+        w.worker.stop()
+    assert w.calls == []
 
 
 def test_asks_during_a_job_merge_into_one_run(w):
@@ -222,6 +246,47 @@ def test_press_failed_on_the_network_retries_after_10_minutes(w):
     _due_after_600(w)
 
 
+def test_sync_stopped_by_the_network_retries_after_10_minutes(w):
+    w.answers[SYNC] = _sync(stopped="network")
+    w.worker.ask_refresh()
+    w.drain()
+    assert w.errors() == []
+    _due_after_600(w)
+
+
+def test_press_survives_an_hour_of_server_errors(w, home, monkeypatch):
+    """The real `requests apply` behind the worker, Garmin answering 503 to every write."""
+    down, writes = True, []
+
+    async def garmin(name, /, *args, **kwargs):
+        if name == "connectapi":
+            writes.append(kwargs["json"]["activityId"])
+            if down:
+                return False, None, ApiError("network", "HTTP error (503)", 503)
+        return True, {"activityId": 1, "summaryDTO": {}}, None
+
+    monkeypatch.setattr("pace.config.CACHE_DB", home / "cache.db")
+    monkeypatch.setattr("pace.commands._helpers.safe_call", garmin)
+    monkeypatch.setattr("pace.writes.safe_call", garmin)
+    monkeypatch.setattr(pr, "_now", lambda: datetime.fromtimestamp(w.now, timezone.utc))
+    w.answers[APPLY] = lambda stdin: _ok(asyncio.run(
+        pr.apply_requests(json.loads(stdin), dry_run=False, today=date(2027, 1, 15))))
+    _press("r1", activity_id=101)
+    w.worker.ask_press()
+    for n in range(12):  # every 5 minutes: a new press, and each second time the retry too
+        w.drain()
+        w.now += 300
+        _press(f"other{n}", activity_id=200 + n)
+        w.worker.ask_press()
+    w.drain()
+    assert writes.count(101) >= 13 and len(pending.load()["waiting"]) == 13
+    down = False
+    w.now += 600
+    w.drain()
+    data = pending.load()
+    assert data["waiting"] == [] and {r["status"] for r in data["outcomes"]} == {"applied"}
+
+
 @pytest.mark.parametrize("dataset", [
     _dataset(errors=[{"parent": {"id": 1}, "code": "network", "message": "no answer"}]),
     _dataset(stale=True, reason="error", error={"code": "network", "message": "no answer"}),
@@ -274,7 +339,8 @@ def test_source_login_needed_is_reported(w):
 def test_stale_dataset_is_reported_unless_deferred(w):
     w.answers[EXPORT] = _export(
         sleep=_dataset(stale=True, reason="error", error={"code": "rejected", "message": "no"}),
-        weight=_dataset(stale=True, reason="deferred", error={"code": "deferred", "message": "later"}))
+        weight=_dataset(stale=True, reason="deferred", error={"code": "deferred", "message": "later"}),
+        splits=_dataset(stale=True, reason="error", error={"code": "deferred", "message": "Not run: 'runs' failed"}))
     w.worker.ask_refresh()
     w.drain()
     assert w.errors() == [{"step": "export", "code": "rejected", "message": "sleep: no", "hint": None}]
@@ -381,7 +447,7 @@ def test_stop_ends_the_running_job_and_starts_nothing_more(w, family):
     worker.ask_refresh()
     worker.start()
     try:
-        _wait_for(family)
+        _wait_for(family, 30)
     finally:
         started = time.monotonic()
         worker.stop()
@@ -402,11 +468,20 @@ def _internal(env):
     return env["error"]["message"]
 
 
-def test_run_pace_timeout_kills_the_group(family):
-    started = time.monotonic()
-    assert "2 s" in _internal(jobs.run_pace(["export"], None, 2))
-    assert time.monotonic() - started < 5
-    assert len(family()) == 2
+def test_run_pace_timeout_kills_the_group(family, monkeypatch):
+    alive = []
+
+    class Started(subprocess.Popen):
+        """The time runs from when the grandchild does, however slow the machine."""
+
+        def communicate(self, input=None, timeout=None):
+            _wait_for(family, 30)
+            alive.extend(map(_alive, family()))
+            return super().communicate(input, timeout)
+
+    monkeypatch.setattr(subprocess, "Popen", Started)
+    assert "0.2 s" in _internal(jobs.run_pace(["export"], None, 0.2))
+    assert alive == [True, True]
     _wait_for(lambda: not any(map(_alive, family())))
 
 
