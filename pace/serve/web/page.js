@@ -783,8 +783,8 @@ dash.draw('plan-weeks', (el) => {
 const localDay = d3.timeFormat('%a %-d %b'), clock = d3.timeFormat('%H:%M');
 const dayAndTime = (t) => `${localDay(t)} ${clock(t)}`;
 window.TL.dayAndTime = dayAndTime;
-// The oldest time among sections' meta, or null.
-const oldest = (metas) => d3.min(metas.map((m) => new Date(typeof m.generated === 'string' ? m.generated : NaN)).filter((t) => !Number.isNaN(+t))) || null;
+// The oldest time among sections' meta, or null. A stale section without rows never loaded: its time says nothing.
+const oldest = (metas) => d3.min(metas.filter((m) => !(m.stale && m.empty)).map((m) => new Date(typeof m.generated === 'string' ? m.generated : NaN)).filter((t) => !Number.isNaN(+t))) || null;
 window.TL.oldest = oldest;
 
 document.querySelector('#refresh-button').addEventListener('click', () => dash.refresh());
@@ -817,8 +817,10 @@ dash.onData(() => {
   const s = dash.state(), out = []; // [class, text, command]
   if (s.sections && !Object.keys(s.sections).length) out.push(['', 'The latest export has no data.']);
   if (!s.sections && 'bundle' in s && !s.bundle) out.push(['', 'No data yet: the first export is on its way.']);
-  if (s.send_note) out.push(['tl-pending', `Changes wait on this phone. ${s.send_note} Trying again.`]);
-  else if (s.note) out.push(['', s.note + ' Trying again.']);
+  if (s.send_notes.settings) out.push(['tl-pending', `Settings wait on this phone. ${s.send_notes.settings} Trying again.`]);
+  if (s.send_notes.requests) out.push(['tl-pending', `Changes wait on this phone. ${s.send_notes.requests} Trying again.`]);
+  if (s.note && !s.send_notes.settings && !s.send_notes.requests) out.push(['', s.note + ' Trying again.']);
+  if (s.bundle_note) out.push(['', s.bundle_note + ' Trying again.']);
   if (s.storage_error) out.push(['tl-bad', String(s.storage_error)]);
   (s.errors || []).forEach((e) => out.push(['tl-bad', String(e.message), commandOf(e.hint)]));
   // refused requests of activities that have no card

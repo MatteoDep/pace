@@ -23,7 +23,7 @@
     stale.hidden = true;
     el.append(html('h2', 'tl-h2', String(item.title)), drawing, stale);
     dash.draw(`view-${i}`, (target) => {
-      const d = dash.data(item.dataset);
+      const d = dash.rows(item.dataset);
       if (d.status !== 'ok') { target.textContent = '-'; return; }
       DRAWINGS[item.view](target, item, d.data);
     });
@@ -146,12 +146,13 @@
     const key = JSON.stringify(layout);
     if (key !== laidOut) { laidOut = key; layOut(layout); }
     document.querySelectorAll('[data-needs]').forEach((el) => {
-      el.hidden = el.dataset.listed === 'false' || ids(el.dataset.needs).every((id) => dash.data(id).status === 'missing');
+      el.hidden = el.dataset.listed === 'false' || ids(el.dataset.needs).every((id) => dash.rows(id).status === 'missing');
     });
     document.querySelectorAll('[data-stale]').forEach((el) => {
-      const old = oldest(ids(el.dataset.stale).map((id) => (sections || {})[id]).filter((m) => m && m.stale));
-      el.hidden = !old;
-      if (old) el.textContent = 'Data from ' + dayAndTime(old);
+      const metas = ids(el.dataset.stale).map((id) => (sections || {})[id]); // the first is the one the part is about
+      const old = oldest(metas.filter((m) => m && m.stale)), none = !old && metas[0] && metas[0].stale && metas[0].empty;
+      el.hidden = !old && !none;
+      if (!el.hidden) el.textContent = old ? 'Data from ' + dayAndTime(old) : 'No data';
     });
   });
 })();

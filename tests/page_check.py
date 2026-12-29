@@ -12,6 +12,7 @@ import asyncio
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
@@ -500,7 +501,7 @@ async def check_sending(c: Check) -> None:
         await asyncio.sleep(0.1)
         if len(batches) > seen:
             seen = len(batches)
-            await c.until(page, "dash.state().send_note", "the page says why the presses wait")
+            await c.until(page, "dash.state().send_notes.requests", "the page says why the presses wait")
             if len(batches) <= failing:
                 c.ok(await page.evaluate(phone) == 60, f"a press was lost after answer {seen}")
             await page.evaluate(soon)
@@ -584,11 +585,196 @@ async def check_no_data(c: Check) -> None:
         c.ok(not await page.evaluate(SIDEWAYS), "the page scrolls sideways")
 
 
+async def check_own_ids(c: Check) -> None:
+    """A recipe's dataset may have the name of one the page makes itself."""
+    bundle, old = make_bundle(), stamp(-30)
+    names = ("weeks", "predictions", "requests_pending", "settings_current")
+    for name in names:
+        bundle["datasets"][name] = {"rows": [{"a": f"mine {name}"}], "meta": {"generated": old, "stale": True, "errors": []}}
+    bundle["layout"] = ["week", "predictions", *({"title": n, "dataset": n, "view": "table", "columns": ["a"]} for n in (*names, "days"))]
+    c.site.write(bundle)
+    page = await c.open()
+    await c.until(page, "document.querySelector('[data-draw=view-2] td')", "the first view is drawn")
+    cells = await page.evaluate("[...document.querySelectorAll('#parts td')].map((e) => e.textContent)")
+    c.ok(cells == [f"mine {n}" for n in names], f"rows of the recipe's datasets: {cells}")
+    dates = await page.evaluate("[...document.querySelectorAll('[data-stale=weeks], [data-stale=requests_pending]')].map((e) => e.textContent)")
+    c.ok(len(dates) == 2 and all(d.startswith("Data from ") for d in dates), f"their stale notes: {dates}")
+    c.ok(not await page.locator("h2:visible", has_text="days").count(), "a view of a dataset the bundle lacks is shown")
+    c.ok((await page.inner_text("[data-draw=week-actual]")).endswith("km"), "the page's own datasets still work")
+    c.ok("22:00" in await page.inner_text("[data-draw=pred-minis]"), "the page's own predictions still work")
+
+
+async def check_two_weights(c: Check) -> None:
+    """A weigh-in replaces a refused one of the same day only."""
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+
+    async def weigh(kg: str, day: str) -> None:
+        await page.fill("#weigh-value", kg)
+        await page.fill("#weigh-date", day)
+        await page.click("#weigh-form button")
+        await c.has(page, "#weigh-in", f"Waiting on the computer: {kg} kg")
+
+    await weigh("70.5", iso(-1))
+    await c.site.settle("refused", "not possible")
+    await c.has(page, "#weigh-in", "Not saved: 70.5 kg")
+    await weigh("71.5", iso(0))
+    c.ok("Not saved: 70.5 kg" in await page.inner_text("#weigh-in"), "a weigh-in of another day hides the refused one")
+    await c.site.settle("applied")
+    await weigh("70.6", iso(-1))
+    await c.lacks(page, "#weigh-in", "Not saved")
+
+
+async def check_stuck_settings(c: Check) -> None:
+    """Settings that cannot be saved do not hold back presses."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+
+    async def busy(route: Any) -> None:
+        await route.fulfill(status=503, content_type="text/plain", body="the diary is busy")
+
+    page = await c.open(routes={"/api/settings": busy})
+    await c.until(page, LOADED, "the page is drawn")
+    await page.click("#profile-button")
+    await page.select_option("#set-units", "imperial")
+    await page.click("#settings-form button")
+    await c.has(page, "#messages", "the diary is busy")
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    text = await page.inner_text("#messages")
+    c.ok(text.startswith("Settings wait on this phone.") and "the diary is busy" in text, f"the note of the settings: {text}")
+    await c.has(page, "[data-draw=settings-status]", "Waiting on this phone: units: imperial")
+
+
+async def check_bundle_fails(c: Check) -> None:
+    """The message about data that does not load stays until a bundle loads."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    fail = False
+
+    async def bundle(route: Any) -> None:
+        await (route.fulfill(status=500, content_type="text/plain", body="broken") if fail else route.continue_())
+
+    page = await c.open(routes={"/api/bundle": bundle})
+    await c.until(page, LOADED, "the page is drawn")
+    fail = True
+    c.site.write(make_bundle(rpe=5))
+    await page.evaluate(FRONT)
+    await c.has(page, "#messages", "New data not loaded.")
+    await page.evaluate("""window.gone = 0; new MutationObserver(() => {
+        if (!document.querySelector('#messages').innerText.includes('New data not loaded.')) window.gone += 1;
+    }).observe(document.querySelector('#messages'), {childList: true, attributes: true, subtree: true}); 0""")
+    for _ in range(4):
+        await page.evaluate(FRONT)
+        await asyncio.sleep(0.4)
+    c.ok(await page.evaluate("window.gone") == 0, "the message comes and goes with each poll")
+    await page.route("**/api/requests", lambda route: route.fulfill(status=503, content_type="text/plain", body="busy"))
+    await press(page, "feel", "weak")
+    await c.has(page, "#messages", "Changes wait on this phone. The computer answered 503: busy. Trying again.")
+    c.ok("New data not loaded." in await page.inner_text("#messages"), "another message replaces it")
+    await page.unroute("**/api/requests")
+    fail = False
+    await page.evaluate(FRONT)
+    await c.until(page, "document.querySelector('#messages').hidden", "the message goes when the bundle loads")
+    c.ok(await page.input_value(f"{CARD} [data-c=rpe]") == "5", "the new data")
+
+
+async def check_away_in_a_job(c: Check) -> None:
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    await c.site.tell("status", {"running": "export"})
+    page = await c.open()
+    await c.has(page, "#refresh-button", "Refreshing...")
+    await c.site.stop()
+    await c.has(page, "#messages", "The computer does not answer.")
+    c.ok(await page.is_enabled("#refresh-button") and await page.inner_text("#refresh-button") == "Refresh",
+         "the refresh button waits for a job of a computer that is away")
+
+
+async def check_stale_empty(c: Check) -> None:
+    """A section that never loaded has no data and no age."""
+    bundle = make_bundle(rhr={"stale": True, "generated": stamp(-30)})
+    bundle["datasets"]["rhr"]["rows"] = []
+    c.site.write(bundle)
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    note = await page.inner_text("#rhr-card [data-stale]")
+    c.ok(note == "No data", f"the note of a stale section without rows: {note}")
+    as_of = await page.inner_text("#as-of")
+    c.ok(re.fullmatch(r"Data as of \d\d:\d\d", as_of), f"its time counts in the header: {as_of}")
+
+
+async def check_polling(c: Check) -> None:
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await asyncio.sleep(0.5)
+    polls: list[float] = []
+    page.on("request", lambda r: polls.append(time.monotonic()) if r.url.endswith("/api/state") else None)
+    await asyncio.sleep(4)
+    c.ok(not polls, f"{len(polls)} polls in 4 s with nothing to wait for")
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on the computer")
+    await asyncio.sleep(0.5)
+    polls.clear()
+    await asyncio.sleep(7)
+    gaps = [b - a for a, b in zip(polls, polls[1:])]
+    c.ok(gaps and all(2.7 < g < 3.6 for g in gaps), f"seconds between polls while a press waits: {gaps}")
+    visible = "Object.defineProperty(document, 'visibilityState', {value: '%s', configurable: true}); " + FRONT
+    await page.evaluate(visible % "hidden")
+    await asyncio.sleep(0.3)
+    polls.clear()
+    await asyncio.sleep(4)
+    c.ok(not polls, f"{len(polls)} polls while the page is hidden")
+    await page.evaluate(visible % "visible")
+    await asyncio.sleep(0.5)
+    c.ok(polls, "no poll when the page comes back")
+
+
+async def check_applied_others(c: Check) -> None:
+    """An applied shoe waits for `shoe_activities`, a weigh-in for `weight`; other sections do not count."""
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await press(page, "shoe", SHOE_B)
+    await c.has(page, CARD, "Waiting on the computer: shoe Trail Two")
+    await page.fill("#weigh-value", "70.5")
+    await page.click("#weigh-form button")
+    await c.has(page, "#weigh-in", "Waiting on the computer: 70.5 kg")
+    before = stamp()
+    await asyncio.sleep(1.1)  # so that `before` is older than the outcomes
+    await c.site.settle("applied")
+    await c.has(page, CARD, "Saved to Garmin, page updating: shoe Trail Two")
+    await c.has(page, "#weigh-in", "Saved to Garmin, page updating: 70.5 kg")
+    await asyncio.sleep(1.1)  # outcome times are whole seconds
+
+    async def load(shoe: str, mark: int, **meta: Any) -> None:
+        bundle = make_bundle(shoe=shoe, **meta)
+        bundle["datasets"]["load"]["meta"]["generated"] = made = stamp(-mark)
+        c.site.write(bundle)
+        await page.evaluate(FRONT)
+        await c.until(page, f"dash.state().sections.load.generated === {json.dumps(made)}", f"bundle {mark} is loaded")
+
+    shown = f"document.querySelector('{CARD} [data-c=shoe]').value"
+    old = {"generated": before}
+    await load(SHOE_A, 1, shoe_activities=old, weight=old)
+    c.ok(await page.evaluate(shown) == SHOE_B and "page updating" in await page.inner_text(CARD), "an older section undoes the shoe")
+    c.ok("page updating" in await page.inner_text("#weigh-in"), "an older section drops the weigh-in")
+    await load(SHOE_A, 2, shoe_activities={"errors": [{"parent": {"uuid": SHOE_B}, "code": "network"}]})
+    c.ok(await page.evaluate(shown) == SHOE_B and "page updating" in await page.inner_text(CARD), "a failed shoe list undoes the shoe")
+    c.ok("page updating" not in await page.inner_text("#weigh-in"), "the weigh-in waits after its section is newer")
+    await load(SHOE_B, 3)
+    c.ok(await page.evaluate(shown) == SHOE_B and "page updating" not in await page.inner_text(CARD), "the shoe waits after its section is newer")
+
+
 CHECKS: dict[str, Callable] = {
     **{f"look {scheme} {width}": look(scheme, width) for scheme in ("light", "dark") for width in (390, 1200)},
     "press": check_press, "open list": check_open_list, "refused": check_refused, "layout": check_layout,
     "errors": check_errors, "as of": check_as_of, "away": check_away, "sending": check_sending,
-    "settings": check_settings, "no data": check_no_data,
+    "settings": check_settings, "no data": check_no_data, "own ids": check_own_ids, "two weights": check_two_weights,
+    "stuck settings": check_stuck_settings, "bundle fails": check_bundle_fails, "gone in a job": check_away_in_a_job,
+    "stale empty": check_stale_empty, "polling": check_polling, "applied others": check_applied_others,
 }
 
 

@@ -2,6 +2,7 @@
 //   data(id) -> {status: 'loading' | 'ok' | 'missing' | 'error', data}: a dataset of the bundle, a calc, or one of
 //     settings_current, settings_pending, requests_pending (rows with state phone, computer or applied) and
 //     requests_refused
+//   rows(id): the bundle's dataset of that name, whatever the page itself calls so (a recipe picks its ids freely)
 //   calc(id, {inputs, optional, fn}): a dataset worked out from others; an `optional` one that is missing is null
 //   draw(name, fn): fills the elements with data-draw="<name>", again whenever something it read changes;
 //     draw(name) fills them now
@@ -31,8 +32,9 @@
   let sections = null;    // dataset id -> {entry, meta} of the last good bundle
   let layout = null;
   let loadedTag = null;   // the state's `bundle` that `sections` belongs to
-  let note = null;        // why the last poll or bundle failed
-  let sendNote = null;    // why presses stay on this phone
+  let note = null;        // why the last poll failed
+  let bundleNote = null;  // why the newest bundle is not on the page
+  const sendNotes = { settings: null, requests: null }; // why they stay on this phone
   let refreshNote = null; // why the refresh button did nothing
   let settingsRefused = null;
 
@@ -55,7 +57,7 @@
   function why(answer) {
     if (!answer.status) return 'The computer does not answer.';
     if (answer.status === 200) return 'The computer sent an answer this page cannot read.';
-    return `The computer answered ${answer.status}${answer.text ? ': ' + answer.text : '.'}`;
+    return `The computer answered ${answer.status}${answer.text ? ': ' + answer.text.replace(/\.$/, '') : ''}.`;
   }
 
   let posts = 0; // answered POSTs: a state asked for before one is out of date
@@ -75,9 +77,10 @@
 
   async function loadBundle() {
     const tag = server && server.bundle;
+    if (tag && tag === loadedTag) bundleNote = null;
     if (!tag || tag === loadedTag) return;
     const answer = await call('/api/bundle');
-    if (answer.status !== 200 || !isObject(answer.doc)) { note = 'New data not loaded. ' + why(answer); return; }
+    if (answer.status !== 200 || !isObject(answer.doc)) { bundleNote = 'New data not loaded. ' + why(answer); return; }
     sections = new Map();
     for (const [id, s] of Object.entries(isObject(answer.doc.datasets) ? answer.doc.datasets : {})) {
       if (isObject(s) && Array.isArray(s.rows)) {
@@ -86,6 +89,7 @@
     }
     layout = Array.isArray(answer.doc.layout) ? answer.doc.layout : null;
     loadedTag = tag;
+    bundleNote = null;
   }
 
   // --- what waits on this phone ---------------------------------------------------------------
@@ -130,38 +134,37 @@
 
   const PATHS = { settings: '/api/settings', requests: '/api/requests' };
   const answered = new Map(); // id -> result, for the promises of send and saveSettings
-  let sending = null;
+  const sending = { settings: null, requests: null };
 
-  async function sendAll() {
-    for (const kind of ['settings', 'requests']) {
-      while (outbox[kind].length) {
-        const batch = outbox[kind].slice(0, kind === 'settings' ? 1 : MAX_BATCH);
-        const answer = await call(PATHS[kind], kind === 'settings' ? batch[0] : batch);
-        const done = results(kind, batch, answer);
-        posts += 1;
-        if (done.size) {
-          record(kind, batch, done, answer);
-          outbox.drop(kind, new Set(done.keys()));
-          done.forEach((res, id) => answered.set(id, res));
-          busyUntil = Date.now() + BUSY_MS;
-        }
-        sendNote = done.size === batch.length ? null : why(answer);
-        changed();
-        if (sendNote) return; // the next poll tries again
+  async function sendAll(kind) {
+    while (outbox[kind].length) {
+      const batch = outbox[kind].slice(0, kind === 'settings' ? 1 : MAX_BATCH);
+      const answer = await call(PATHS[kind], kind === 'settings' ? batch[0] : batch);
+      const done = results(kind, batch, answer);
+      posts += 1;
+      if (done.size) {
+        record(kind, batch, done, answer);
+        outbox.drop(kind, new Set(done.keys()));
+        done.forEach((res, id) => answered.set(id, res));
+        busyUntil = Date.now() + BUSY_MS;
       }
+      sendNotes[kind] = done.size === batch.length ? null : why(answer);
+      changed();
+      if (sendNotes[kind]) return; // the next poll tries again
     }
   }
 
-  // Sends everything that waits, one POST at a time.
-  function flush() {
-    sending ??= sendAll().finally(() => { sending = null; });
-    return sending;
+  // Sends everything of one kind that waits, one POST at a time. The kinds do not wait for each other: settings
+  // that cannot be saved must not hold back presses.
+  function flush(kind) {
+    sending[kind] ??= sendAll(kind).finally(() => { sending[kind] = null; });
+    return sending[kind];
   }
 
   async function sendRows(kind, rows) {
     outbox.add(kind, rows);
     changed();
-    await flush();
+    await flush(kind);
     const mine = rows.map((r) => ({ id: r.id, status: 'phone', reason: null, ...answered.get(r.id) }));
     rows.forEach((r) => answered.delete(r.id));
     tick();
@@ -174,7 +177,8 @@
 
   let timer = 0, ticking = false, again = false, busyUntil = 0, asked = false;
 
-  const jobRuns = () => !!(server && server.running) || (asked && Date.now() < busyUntil);
+  // While the computer does not answer, nobody knows; the last state must not keep the refresh button waiting.
+  const jobRuns = () => reachable && (!!(server && server.running) || (asked && Date.now() < busyUntil));
   const waits = () => outbox.requests.length + outbox.settings.length + (server ? server.waiting.length : 0) > 0;
 
   async function tick() {
@@ -187,7 +191,7 @@
         await loadState();
         changed();
         if (reachable) {
-          await flush();
+          await Promise.all([flush('settings'), flush('requests')]);
           await loadBundle();
           changed();
         }
@@ -259,9 +263,9 @@
   // Refused presses, without those the athlete has since replaced by another one for the same thing.
   function refusedRows() {
     const outcomes = server ? server.outcomes : [];
-    // a new feel does not replace a refused RPE
-    const replaces = (a, b) => a.op === b.op && (a.op === 'weight.add'
-      || (String(a.params.activity_id) === String(b.params.activity_id) && Object.keys(b.params).every((k) => k in a.params)));
+    // a new feel does not replace a refused RPE, nor a weigh-in one of another day
+    const replaces = (a, b) => a.op === b.op && (a.op === 'weight.add' ? a.params.date === b.params.date
+      : (String(a.params.activity_id) === String(b.params.activity_id) && Object.keys(b.params).every((k) => k in a.params)));
     const all = [...outcomes, ...(server ? server.waiting : []), ...outbox.requests].map((r) => withParams(r, { status: r.status, reason: r.reason, time: r.time }));
     return all.filter((r) => r.status === 'refused' && !all.some((o) => o.id !== r.id && replaces(o, r) && byTime(r, o) < 0)).sort(byTime);
   }
@@ -292,6 +296,8 @@
     return entry;
   }
 
+  const BUNDLE = 'bundle:'; // before the ids of `rows`; no dataset or calc has a colon in its name
+
   function bundled(id) {
     if (sections) return sections.has(id) ? sections.get(id).entry : MISSING;
     return server && !server.bundle ? MISSING : LOADING;
@@ -304,7 +310,7 @@
     if (reading) reading.add(id);
     const had = cache.get(id);
     if (had && had.version === version) return had.entry;
-    const raw = calcs.has(id) ? runCalc(id, calcs.get(id)) : Object.hasOwn(BUILT_IN, id) ? BUILT_IN[id]() : bundled(id);
+    const raw = id.startsWith(BUNDLE) ? bundled(id.slice(BUNDLE.length)) : calcs.has(id) ? runCalc(id, calcs.get(id)) : Object.hasOwn(BUILT_IN, id) ? BUILT_IN[id]() : bundled(id);
     if (had && had.raw === raw) { had.version = version; return had.entry; }
     const json = JSON.stringify(raw);
     const entry = had && had.json === json ? had.entry : raw;
@@ -372,6 +378,7 @@
 
   window.dash = {
     data, draw,
+    rows: (id) => data(BUNDLE + id),
     calc(id, spec) { calcs.set(id, spec); cache.delete(id); changed(); },
     onData(fn) { listeners.push(fn); changed(); },
     params: () => ({ ...params }),
@@ -396,9 +403,10 @@
       changed();
     },
     state: () => ({
-      ...(server || {}), reachable, note: note || refreshNote, send_note: outbox.requests.length + outbox.settings.length ? sendNote : null,
+      ...(server || {}), reachable, note: note || refreshNote, bundle_note: bundleNote,
+      send_notes: Object.fromEntries(Object.entries(sendNotes).map(([kind, text]) => [kind, outbox[kind].length ? text : null])),
       settings_refused: settingsRefused, refreshing: jobRuns(), layout,
-      sections: sections && Object.fromEntries([...sections].map(([id, s]) => [id, s.meta])),
+      sections: sections && Object.fromEntries([...sections].map(([id, s]) => [id, { ...s.meta, empty: !s.entry.data.length }])),
     }),
   };
 

@@ -951,15 +951,17 @@ A `POST` answers 200 only after its change is saved on disk.
 What the page sends, and when it may forget it:
 - Each press and each settings change gets its own `id` (`crypto.randomUUID()`) and `at` (ISO, with a timezone) once, and keeps both when it is sent again.
 - One `POST /api/requests` carries at most 50 presses, oldest first; settings changes go one at a time.
+  Presses and settings changes do not wait for each other: when one kind fails, the other still goes.
 - A press leaves the phone only on its own result: its `id` in `results` with status `waiting`, `applied` or `refused`.
   Any other answer (400, 403, 404, 413, 503, a 200 without that result) and a network error keep it, and the page shows that it waits on this phone.
 - A settings change leaves the phone on 200, and on 400, whose text the page shows as the reason; anything else keeps it.
 - An applied request is drawn on top of the bundle until the section that shows it is newer: `activity_effort` for `effort.set`, `shoe_activities` for `shoe.set`, `weight` for `weight.add`.
   Newer means `generated` strictly later than the outcome's `time`, both read as times, the section not `stale` and without an error for that activity or shoe.
   A section the recipe leaves out has nothing to wait for.
+- A refused request shows its reason for 7 days, or until a later one changes the same thing: the shoe, the RPE or the feel of that activity, or the weight of that day.
 
 The page asks for the state every 3 s while something waits or runs, else every 60 s, and only while it is visible; it loads the bundle again when `bundle` changes.
-"Data as of" on the page is the oldest `generated` of the bundle's sections, never `last_refresh`.
+"Data as of" on the page is the oldest `generated` of the bundle's sections, never `last_refresh`; a stale section without rows does not count.
 
 `/api/` answers are `Cache-Control: no-store`, the rest `no-cache`, and every answer has a content security policy that lets the page load from and talk to this server only.
 
