@@ -35,6 +35,9 @@ HINTS: dict[str, str] = {
     "internal": "Unexpected. Re-run with --verbose for cache/fetch logs and report the message.",
 }
 
+#: Codes of a read that got no answer for now: a later run may well succeed.
+TRANSIENT_CODES = ("network", "rate_limited", "deferred")
+
 VERBOSE = False
 
 

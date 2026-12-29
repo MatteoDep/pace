@@ -19,6 +19,14 @@ EXPORT_MAX_SECONDS = 480
 #: Kept here for validation; `pace schema` publishes the same tuple.
 REFUSED_FLAGS = ("--export", "--out", "--out-dir", "--save", "--no-cache", "--help")
 
+#: The dashboard page's built-in sections, in its own order, and the views it draws from a dataset.
+SECTIONS = ("week", "weekly_chart", "plan", "health", "predictions", "activities")
+VIEWS = ("line", "bar", "table")
+MAX_LAYOUT = 20
+MAX_TITLE = 80
+MAX_Y = 4
+MAX_TABLE_COLUMNS = 8
+
 _DATASET_KEYS = {"id", "command", "argv", "rows", "columns", "foreach"}
 _PLACEHOLDER_RE = re.compile(r"\{([^{}]+)\}")  # use fullmatch, as for ID_RE
 
@@ -121,8 +129,8 @@ def _parse_dataset(i: int, raw: Any, commands: dict[str, dict], done: dict[str, 
 
 def parse_recipe(obj: Any, commands: dict[str, dict]) -> list[Dataset]:
     """Validate a recipe object; `commands` maps a command name to its `pace schema` entry."""
-    if not isinstance(obj, dict) or set(obj) != {"version", "datasets"}:
-        raise _bad("top level", "must be an object with exactly version and datasets")
+    if not isinstance(obj, dict) or set(obj) - {"layout"} != {"version", "datasets"}:
+        raise _bad("top level", "must be an object with version, datasets and optionally layout")
     if obj["version"] != RECIPE_VERSION or not _is_int(obj["version"]):
         raise _bad("top level", f"version must be {RECIPE_VERSION}")
     raw = obj["datasets"]
@@ -133,6 +141,59 @@ def parse_recipe(obj: Any, commands: dict[str, dict]) -> list[Dataset]:
         ds = _parse_dataset(i, r, commands, done)
         done[ds.id] = ds
     return list(done.values())
+
+
+def _view_columns(where: str, item: dict, key: str, most: int) -> list[Any]:
+    cols = item[key]
+    if not isinstance(cols, list) or not 1 <= len(cols) <= most:
+        raise _bad(where, f"{key} must be a list of 1..{most} columns")
+    return cols
+
+
+def _check_view(where: str, item: dict, datasets: dict[str, Dataset]) -> None:
+    view = item.get("view")
+    if view not in VIEWS:
+        raise _bad(where, f"view must be one of {', '.join(VIEWS)}")
+    keys = ("title", "dataset", "view", *(("columns",) if view == "table" else ("x", "y")))
+    if set(item) != set(keys):
+        raise _bad(where, f"a {view} view has exactly {', '.join(keys)}")
+    if not isinstance(item["title"], str) or not 1 <= len(item["title"]) <= MAX_TITLE:
+        raise _bad(where, f"title must be 1..{MAX_TITLE} characters")
+    id_ = item["dataset"]
+    ds = datasets.get(id_) if isinstance(id_, str) else None
+    if ds is None:
+        raise _bad(where, f"unknown dataset {id_!r}")
+    if view == "table":
+        used = _view_columns(where, item, "columns", MAX_TABLE_COLUMNS)
+    else:
+        used = [item["x"], *_view_columns(where, item, "y", MAX_Y)]
+    # only a foreach dataset has placeholders, and its rows carry them as parent.<name>
+    known = [*ds.columns, *(f"parent.{name}" for name in ds.placeholders)]
+    for col in used:
+        if col not in known:
+            raise _bad(where, f"{col!r} is not a column of {ds.id!r}")
+
+
+def parse_layout(obj: Any, datasets: list[Dataset]) -> list[str | dict] | None:
+    """The recipe object's `layout`, checked against its parsed datasets; None when it has none.
+    An item is the name of a built-in section of the page, or a view of one dataset."""
+    if "layout" not in obj:
+        return None
+    layout = obj["layout"]
+    if not isinstance(layout, list) or not 1 <= len(layout) <= MAX_LAYOUT:
+        raise _bad("layout", f"must be a list of 1..{MAX_LAYOUT} items")
+    by_id = {ds.id: ds for ds in datasets}
+    for i, item in enumerate(layout):
+        where = f"layout[{i}]"
+        if isinstance(item, dict):
+            _check_view(where, item, by_id)
+        elif not isinstance(item, str):
+            raise _bad(where, "must be a section name or an object")
+        elif item not in SECTIONS:
+            raise _bad(where, f"unknown section {item!r} (one of {', '.join(SECTIONS)})")
+        elif item in layout[:i]:
+            raise _bad(where, f"section {item!r} is listed twice")
+    return layout
 
 
 _LOAD_COLUMNS = (

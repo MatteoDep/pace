@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -16,7 +17,7 @@ from typer.main import get_command
 
 import pace.auth
 from pace import envelope, ratelimit
-from pace.envelope import PaceError
+from pace.envelope import TRANSIENT_CODES, PaceError
 from pace.recipe import Dataset, placeholder
 from pace.shape import _get_path
 
@@ -81,21 +82,20 @@ def _is_failed_day(item: Any) -> bool:
             and isinstance(item["date"], str) and isinstance(item["error"], dict))
 
 
-def extract(data: Any, ds: Dataset) -> tuple[list[dict], list[str]]:
-    """(rows, failed day ISO dates) of a successful envelope's `data`, cut to the recipe's columns.
+def extract(data: Any, ds: Dataset) -> tuple[list[dict], dict[str, str]]:
+    """(rows, {failed day ISO date: error code}) of a successful envelope's `data`, cut to the recipe's columns.
     A day that failed with auth_required ends the whole export, as a failed command does."""
     if ds.rows is not None:
         found, data = _get_path(data, ds.rows)
         if not found:  # pace prunes empty lists, so a range without rows has no key at all
-            return [], []
+            return [], {}
     if data is None:
-        return [], []
+        return [], {}
     rows: list[dict] = []
-    failed: list[str] = []
+    failed: dict[str, str] = {}
     for item in data if isinstance(data, list) else [data]:
         if _is_failed_day(item):
-            _error(item["error"])  # raises on auth_required
-            failed.append(item["date"])
+            failed[item["date"]] = _error(item["error"])["code"]  # raises on auth_required
             continue
         if not isinstance(item, dict):
             item = {"value": item}
@@ -152,7 +152,7 @@ def _note_cache(env: dict, st: _Section) -> None:
         st.ages.append(cache["oldest_age_s"])
 
 
-def _merge_days(rows: list[dict], failed: list[str], previous: list[dict], ds: Dataset) -> list[dict]:
+def _merge_days(rows: list[dict], failed: dict[str, str], previous: list[dict], ds: Dataset) -> list[dict]:
     """Put back the previous row of each failed day, matched on the column mapped from `date`."""
     col = next((c for c, path in ds.columns.items() if path == "date"), None)
     if not failed or col is None:
@@ -169,6 +169,13 @@ def _keep_previous(st: _Section, prev: dict | None, failure: dict, reason: str) 
         st.rows, st.generated = prev["rows"], prev["generated"]
 
 
+def _hold_time(st: _Section, prev: dict | None, codes: Iterable[str]) -> None:
+    """After a transient failure inside a section, date it as the previous one: part of it is no newer.
+    Other codes (a deleted shoe's not_found) may never clear, so they do not hold the time back."""
+    if prev is not None and any(code in TRANSIENT_CODES for code in codes):
+        st.generated = prev["generated"]
+
+
 def _run_single(ds: Dataset, prev: dict | None, st: _Section) -> None:
     env = invoke(ds.command, list(ds.argv))
     _note_cache(env, st)
@@ -179,6 +186,7 @@ def _run_single(ds: Dataset, prev: dict | None, st: _Section) -> None:
     rows, failed = extract(env.get("data"), ds)
     st.rows = _merge_days(rows, failed, prev["rows"] if prev else [], ds)
     st.day_errors = len(failed)
+    _hold_time(st, prev, failed.values())
 
 
 def _child_argv(ds: Dataset, values: dict[str, Any]) -> list[str] | None:
@@ -218,10 +226,12 @@ def _run_children(ds: Dataset, parent_rows: list[dict], prev: dict | None, st: _
         if failure is not None:
             st.errors.append({"parent": values, **failure})
             st.rows += mine
+            _hold_time(st, prev, [failure["code"]])
             continue
         rows, failed = extract(env.get("data"), ds)
         st.rows += _merge_days([{**r, **tag} for r in rows], failed, mine, ds)
         st.day_errors += len(failed)
+        _hold_time(st, prev, failed.values())
 
 
 def run_recipe(datasets: list[Dataset], *, previous: dict | None, max_calls: int,

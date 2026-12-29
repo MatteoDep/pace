@@ -25,7 +25,7 @@ from pace import hrv, thresholds, zones
 from pace.cache import Cache, CacheTracker
 from pace.charts.sources import sleep_chunks, sleep_stats
 from pace.commands._helpers import cached_call
-from pace.envelope import PaceError, Result
+from pace.envelope import TRANSIENT_CODES, PaceError, Result
 from pace.envelope import run as run_command
 from pace.factory import NO_CACHE_OPT
 from pace.ratelimit import limiter
@@ -41,7 +41,6 @@ LIST_TTL = 600
 OLD_RUN_TTL = 60 * 86400        # zones reads of runs started more than 1 day ago
 NEW_RUN_TTL = 3600
 PR_DISTANCES_M = {1: 1000.0, 2: 1609.344, 3: 5000.0}   # Garmin PR typeId: 1 km, 1 mile, 5 km
-STOP_CODES = ("rate_limited", "network", "deferred")   # a read failing with these defers every later miss
 DEFAULT_WEEKS = 8
 DEFAULT_MAX_CALLS = 40
 GARMIN_ZONES_PATH = "/biometric-service/heartRateZones"
@@ -274,7 +273,7 @@ class _Reads:
             self.deferred.append(entry)
 
     async def read(self, entry: dict, factory: Callable[[], Awaitable[Any]]) -> Any:
-        """Run one read; None when it was deferred (cap, or a STOP_CODES error, which stops further calls),
+        """Run one read; None when it was deferred (cap, or a TRANSIENT_CODES error, which stops further calls),
         when a picked run is not found (skipped), or when a FIT file is unreadable (marked fit_unreadable).
         auth_required and every other error propagate."""
         try:
@@ -283,7 +282,7 @@ class _Reads:
             self._defer(entry)
             return None
         except PaceError as err:
-            if err.code in STOP_CODES:
+            if err.code in TRANSIENT_CODES:
                 self.f.max_calls = self.f.calls
                 self._defer({**entry, "error": err.code,
                              **({"detail": err.message} if entry["kind"] == "fit" else {})})

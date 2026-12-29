@@ -720,7 +720,7 @@ That was measured before the `plan` datasets were added; `plan status` costs one
 On later refreshes the cost is driven by `activity show` (one call per activity, cached one day, or 10 minutes for one of the last 48 hours) and `gear activities` (one call per shoe, cached 6 hours and dropped when `activity list` sees a new activity; change the time with `cache_ttl_overrides` for `gear.activities` in `config.toml`).
 Today's `race_predictions` row can have null times until Garmin computes it, so a page shows the latest row with values.
 
-A recipe is `{"version": 1, "datasets": [...]}` with 1 to 50 datasets; unknown keys are refused at both levels.
+A recipe is `{"version": 1, "datasets": [...]}` with 1 to 50 datasets and an optional `layout` (below); unknown keys are refused at both levels.
 
 | key | required | meaning |
 |---|---|---|
@@ -739,7 +739,18 @@ Only exportable commands run: the registry reads and a fixed list of hand-writte
 Writes, commands that write local stores or files (`zones estimate`, `chart`, `activity export`), `diary` commands and every command not on the list are refused.
 The flags listed in `export.refused_flags` of `pace schema` (`--export`, `--out`, `--out-dir`, `--save`, `--no-cache`, `--help`) are refused in `argv`, alone or as `--flag=value`, even on an exportable command.
 
-`--check` validates the recipe, each `argv` included against its command's own parser (placeholders parsed as `0`), without network calls, and writes nothing: `data = {"recipe", "datasets": [ids], "valid": true}`.
+`layout` is an ordered list of what the dashboard page shows, 1 to 20 items.
+Without it the page shows its built-in sections in their own order.
+An item is one of two things:
+
+- The name of a built-in section, each at most once: `week`, `weekly_chart`, `plan`, `health`, `predictions`, `activities` (`export.layout_sections` in `pace schema`).
+- A view of one dataset of the recipe: `{"title", "dataset", "view", ...}` with `title` of 1 to 80 characters, `dataset` a dataset id and `view` one of `line`, `bar`, `table` (`export.layout_views`).
+  `line` and `bar` also take exactly `x` (a column) and `y` (a list of 1 to 4 columns); `table` takes exactly `columns` (a list of 1 to 8 columns).
+  A column is one of that dataset's `columns` or, for a `foreach` dataset, `parent.<column>` of one of its placeholders.
+
+A broken `layout` rule is `bad_args` with a `recipe: layout[i]: ...` message (`recipe: layout: ...` for the list itself).
+
+`--check` validates the recipe, `layout` included and each `argv` included against its command's own parser (placeholders parsed as `0`), without network calls, and writes nothing: `data = {"recipe", "datasets": [ids], "valid": true}`.
 `--init` writes the default recipe to `--recipe` or the default path, for editing, and returns `data = {"path", "datasets": n}`; it is `bad_args` when the file exists or with `--check`.
 
 ### Running
@@ -757,6 +768,9 @@ A `foreach` dataset reads its parent's rows as this run wrote them, stale ones i
 A parent row whose placeholder values were already run in that dataset is skipped, so each value runs once.
 A parent value that is null, or whose text starts with `-` (it could be read as a flag), is not run and is recorded as a `bad_args` error of that child.
 Ctrl-C stops the run with the `internal` "Aborted by user." envelope and exit 130, and writes no bundle.
+Only one export writes a bundle file at a time, from reading the previous bundle to writing the new one, so an older export cannot overwrite a newer one.
+Another export of the same file waits up to 60 s and then fails with `internal`, its message saying the file is busy; `--check` and `--init` do not wait.
+The lock is the file `<bundle>.lock` next to the bundle, which is never deleted.
 
 What a refresh costs depends on the cache lifetimes: a `foreach` over N rows costs up to N calls each time those entries expire, and a cold first run costs the most.
 `--every`, `foreach.limit` and the budget keep a recipe's cost bounded; the summary reports the calls per dataset.
@@ -776,8 +790,9 @@ The bundle is written to `--out` (default `$PACE_HOME/dashboard/bundle.json`), r
 ```
 
 `Recipe` is `default`, or the recipe path with the home directory written as `~`.
-A section's `meta` holds `command` (the command and `argv` as in the recipe), `generated` (when the dataset ran, or the previous bundle's time when its rows were kept), `columns`, `rows` (the count), `calls` (Garmin calls it made), `cache_oldest_age_s` (from the envelope's `cache`, null without one), `stale`, `reason` (`deferred` or `error`, null when fresh), `error` (`{"code"}` or null), `day_errors` and `errors`.
+A section's `meta` holds `command` (the command and `argv` as in the recipe), `generated` (when the dataset ran, or the previous bundle's time when rows were kept after a failure, see Failures), `columns`, `rows` (the count), `calls` (Garmin calls it made), `cache_oldest_age_s` (from the envelope's `cache`, null without one), `stale`, `reason` (`deferred` or `error`, null when fresh), `error` (`{"code"}` or null), `day_errors` and `errors`.
 Rows of a `foreach` dataset also carry `parent.<column>` for each placeholder column.
+The bundle has a top-level `layout`, copied from the recipe, only when the recipe has one.
 Everyone who can open the dashboard can read the bundle, so it carries error codes only; the messages are in the envelope.
 
 ### Failures
@@ -790,6 +805,9 @@ A date-keyed command that fetches one day per call returns `{"date", "error"}` i
 Each failed day is replaced by the previous section's row with the same date in the column mapped from the path `date`, or dropped when there is none or no column maps `date`; it counts in `day_errors`, and the section is not stale.
 A `foreach` child that fails is recorded in `meta.errors` as `{"parent": {"<placeholder column>": value}, "code"}`, the previous rows with the same `parent.<column>` values are kept, and the other children still run.
 A `foreach` dataset whose parent section is stale with no rows does not run; it keeps its previous rows (same column rule) with `stale: true`, `reason: "error"` and the parent's error code, and the summary carries the parent's message.
+A section that is not stale can still hold old rows, from a failed day or `foreach` child.
+When one of those failed with `network`, `rate_limited` or `deferred` and there is a usable previous section, the section keeps the previous `generated`.
+Other codes do not hold the time back, or one deleted shoe would freeze it for good.
 `auth_required` stops the export, whether a whole command, a `foreach` child or a single failed day returns it: no bundle is written, the previous one stays, and the envelope carries the error.
 A missing, unreadable or non-object previous bundle counts as none; sections whose ids left the recipe are dropped.
 Commands that catch per-item errors themselves (`plan status` effort, the due check of `zones show`) return nulls for a deferred item, with no `stale` flag; the command's own output names the failure in `effort_error`, `due_error` or `garmin_error`.

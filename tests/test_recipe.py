@@ -4,7 +4,8 @@ import pytest
 from pace.commands.schema import build_schema
 from pace.envelope import PaceError
 from pace.exporter import click_command
-from pace.recipe import DEFAULT_RECIPE, REFUSED_FLAGS, Foreach, parse_recipe, placeholder
+from pace.recipe import (DEFAULT_RECIPE, REFUSED_FLAGS, SECTIONS, VIEWS, Foreach, parse_layout, parse_recipe,
+                         placeholder)
 
 COMMANDS = {c["name"]: c for c in build_schema(None)["commands"]}
 
@@ -124,3 +125,69 @@ def test_default_recipe_lists_activities_before_the_shoes() -> None:
     ids = [d["id"] for d in DEFAULT_RECIPE["datasets"]]
     assert ids.index("activities") < ids.index("shoes") < ids.index("shoe_activities")
     assert {"plan", "plan_blocks"} <= set(ids)
+
+
+_SLEEP = _ds(columns={"date": "date", "score": "score"})
+_CHILD = _ds(id="c", command="activity show", argv=["{date}"], foreach={"dataset": "rhr", "limit": 1},
+             columns={"rpe": "rpe"})
+_LINE = {"title": "Sleep score", "dataset": "rhr", "view": "line", "x": "date", "y": ["score"]}
+_TABLE = {"title": "Nights", "dataset": "rhr", "view": "table", "columns": ["date"]}
+
+
+def _layout(layout):
+    obj = {"version": 1, "datasets": [_SLEEP, _CHILD], "layout": layout}
+    return parse_layout(obj, parse_recipe(obj, COMMANDS))
+
+
+def test_layout_names() -> None:
+    assert SECTIONS == ("week", "weekly_chart", "plan", "health", "predictions", "activities")
+    assert VIEWS == ("line", "bar", "table")
+
+
+def test_layout_accepts_its_limits() -> None:
+    items = [*SECTIONS,
+             {**_LINE, "title": "x" * 80, "y": ["score"] * 4},
+             {**_LINE, "view": "bar", "title": "x"},
+             {**_TABLE, "columns": ["date"] * 8},
+             {"title": "Effort", "dataset": "c", "view": "table", "columns": ["parent.date", "rpe"]},
+             *[_TABLE] * 10]
+    assert len(items) == 20 and _layout(items) == items
+    assert parse_layout({"version": 1, "datasets": []}, []) is None
+
+
+@pytest.mark.parametrize("layout, where, needle", [
+    (None, "layout", "list of 1..20"),
+    ({}, "layout", "list of 1..20"),
+    ([], "layout", "list of 1..20"),
+    ([_TABLE] * 21, "layout", "list of 1..20"),
+    ([1], "layout[0]", "name or an object"),
+    (["nope"], "layout[0]", "unknown section 'nope'"),
+    (["week", "plan", "week"], "layout[2]", "'week' is listed twice"),
+    ([{**_LINE, "view": "pie"}], "layout[0]", "view must be one of"),
+    ([{k: v for k, v in _LINE.items() if k != "view"}], "layout[0]", "view must be one of"),
+    ([{k: v for k, v in _LINE.items() if k != "x"}], "layout[0]", "exactly title, dataset, view, x, y"),
+    ([{**_LINE, "columns": ["date"]}], "layout[0]", "exactly title, dataset, view, x, y"),
+    ([{**_LINE, "view": "bar", "extra": 1}], "layout[0]", "exactly title, dataset, view, x, y"),
+    ([{**_TABLE, "x": "date"}], "layout[0]", "exactly title, dataset, view, columns"),
+    ([{**_LINE, "title": ""}], "layout[0]", "title must be 1..80"),
+    ([{**_LINE, "title": "x" * 81}], "layout[0]", "title must be 1..80"),
+    ([{**_LINE, "title": 3}], "layout[0]", "title must be 1..80"),
+    ([{**_LINE, "dataset": "nope"}], "layout[0]", "unknown dataset 'nope'"),
+    ([{**_LINE, "dataset": ["rhr"]}], "layout[0]", "unknown dataset"),
+    ([{**_LINE, "x": "nope"}], "layout[0]", "'nope' is not a column of 'rhr'"),
+    ([{**_LINE, "x": ["date"]}], "layout[0]", "is not a column"),
+    ([{**_LINE, "y": "score"}], "layout[0]", "y must be a list of 1..4"),
+    ([{**_LINE, "y": []}], "layout[0]", "y must be a list of 1..4"),
+    ([{**_LINE, "y": ["score"] * 5}], "layout[0]", "y must be a list of 1..4"),
+    ([{**_LINE, "y": ["score", "nope"]}], "layout[0]", "'nope' is not a column"),
+    ([{**_TABLE, "columns": []}], "layout[0]", "columns must be a list of 1..8"),
+    ([{**_TABLE, "columns": ["date"] * 9}], "layout[0]", "columns must be a list of 1..8"),
+    ([{**_TABLE, "columns": ["parent.date"]}], "layout[0]", "'parent.date' is not a column"),  # no foreach
+    (["week", {"title": "t", "dataset": "c", "view": "table", "columns": ["parent.rpe"]}],
+     "layout[1]", "'parent.rpe' is not a column of 'c'"),
+])
+def test_layout_rules(layout, where, needle) -> None:
+    with pytest.raises(PaceError) as e:
+        _layout(layout)
+    assert e.value.code == "bad_args"
+    assert e.value.message.startswith(f"recipe: {where}: ") and needle in e.value.message

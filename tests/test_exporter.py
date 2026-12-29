@@ -8,6 +8,7 @@ import io
 import json
 import stat
 import sys
+import time
 from datetime import date, timedelta
 from typing import Any
 
@@ -29,6 +30,7 @@ from pace.envelope import PaceError
 from pace.exporter import extract, invoke, run_recipe
 from pace.ratelimit import RateLimiter
 from pace.recipe import DEFAULT_RECIPE, Dataset, bundle_path, parse_recipe, recipe_path
+from pace.store import locked
 from tests.conftest import REAL_GET_API
 
 runner = CliRunner()
@@ -155,12 +157,12 @@ def test_two_fanout_datasets_in_one_process(garmin) -> None:
 def test_extract_paths() -> None:
     ds = _dataset(rows="a.list", columns={"x": "k.v", "y": "missing"})
     assert extract({"a": {"list": [{"k": {"v": 1}}, 5]}}, ds)[0] == [{"x": 1, "y": None}, {"x": None, "y": None}]
-    assert extract({"a": {"list": None}}, ds) == ([], [])
-    assert extract({"b": 1}, ds) == ([], [])                                             # pruned empty list
+    assert extract({"a": {"list": None}}, ds) == ([], {})
+    assert extract({"b": 1}, ds) == ([], {})                                             # pruned empty list
     assert extract({"k": {"v": 2}}, _dataset(columns={"x": "k.v"}))[0] == [{"x": 2}]     # object -> one row
-    assert extract([{"date": "2026-01-02", "error": {"code": "network"}}], _dataset(columns={"d": "date"})) == ([], ["2026-01-02"])
-    assert extract([3, "a"], _dataset(columns={"v": "value"})) == ([{"v": 3}, {"v": "a"}], [])
-    assert extract(None, _dataset()) == ([], [])
+    assert extract([{"date": "2026-01-02", "error": {"code": "network"}}], _dataset(columns={"d": "date"})) == ([], {"2026-01-02": "network"})
+    assert extract([3, "a"], _dataset(columns={"v": "value"})) == ([{"v": 3}, {"v": "a"}], {})
+    assert extract(None, _dataset()) == ([], {})
 
 
 def test_failed_dataset_keeps_previous_rows_stale(garmin) -> None:
@@ -534,3 +536,137 @@ def test_default_recipe_without_a_plan_exports(garmin) -> None:
     for id_ in ("plan", "plan_blocks"):
         section = bundle["datasets"][id_]
         assert section["rows"] == [] and section["meta"]["stale"] is False and section["meta"]["error"] is None
+
+
+SERVER_ERROR = GarminConnectConnectionError(
+    "HTTP error: Error in request: 500 Server Error: Internal Server Error")
+RATE_LIMIT = GarminConnectTooManyRequestsError("429")
+OLD_ACT = {"activity_id": 12345678912, "start": "2026-11-01 07:00:00", "parent.uuid": U2}
+
+
+def _prev_shoe_acts() -> dict:
+    return _prev(shoe_acts=_section(["activity_id", "start"], [OLD_ACT]))
+
+
+# SHOES costs two calls and the first child one, so a budget of 3 defers the second child
+@pytest.mark.parametrize("exc, max_calls, code", [
+    (SERVER_ERROR, 60, "network"), (RATE_LIMIT, 60, "rate_limited"), (None, 3, "deferred")])
+def test_foreach_network_failure_keeps_the_previous_time(garmin, exc, max_calls, code) -> None:
+    if exc is not None:
+        garmin.fail("get_gear_activities", exc, args=(U2,))
+    b, _ = _run([SHOES, SHOE_ACTS], previous=_prev_shoe_acts(), max_calls=max_calls)
+    sec = b["datasets"]["shoe_acts"]
+    assert sec["meta"]["errors"] == [{"parent": {"uuid": U2}, "code": code}]
+    assert sec["meta"]["generated"] == GENERATED and OLD_ACT in sec["rows"] and len(sec["rows"]) == 2
+    assert sec["meta"]["stale"] is False
+    assert b["datasets"]["shoes"]["meta"]["generated"] != GENERATED
+
+
+def test_foreach_network_failure_without_a_usable_previous_section_gets_the_run_time(garmin) -> None:
+    garmin.fail("get_gear_activities", SERVER_ERROR, args=(U2,))
+    for previous in (None, _prev(shoe_acts=_section(["activity_id"], []))):  # none, and other columns
+        b, _ = _run([SHOES, SHOE_ACTS], previous=previous)
+        assert b["datasets"]["shoe_acts"]["meta"]["generated"] not in (None, GENERATED)
+
+
+def test_foreach_missing_child_does_not_hold_the_time_back(garmin) -> None:
+    garmin.fail("get_gear_activities", NOT_FOUND, args=(U2,))
+    b, _ = _run([SHOES, SHOE_ACTS], previous=_prev_shoe_acts())
+    sec = b["datasets"]["shoe_acts"]
+    assert sec["meta"]["errors"] == [{"parent": {"uuid": U2}, "code": "not_found"}]
+    assert sec["meta"]["generated"] != GENERATED
+
+
+@pytest.mark.parametrize("exc, max_calls, held", [
+    (SERVER_ERROR, 60, True), (RATE_LIMIT, 60, True), (None, 2, True), (NOT_FOUND, 60, False)])
+def test_failed_days_keep_the_previous_time_only_for_transient_codes(garmin, exc, max_calls, held) -> None:
+    days = _days(3)
+    if exc is not None:
+        garmin.fail("get_fitnessage_data", exc, args=(days[2],))
+    prev = _prev(fa=_section(["date", "age"], [{"date": d, "age": 50} for d in days]))
+    b, _ = _run([_fa("fa")], previous=prev, max_calls=max_calls)
+    meta = b["datasets"]["fa"]["meta"]
+    assert meta["day_errors"] >= 1 and meta["stale"] is False
+    assert (meta["generated"] == GENERATED) is held
+    # without a usable previous section the time is the run's
+    b, _ = _run([_fa("fa")], max_calls=max_calls)
+    assert b["datasets"]["fa"]["meta"]["generated"] != GENERATED
+
+
+def test_foreach_childs_failed_day_keeps_the_previous_time(garmin) -> None:
+    days = _days(3)
+    child = {"id": "c", "command": "training fitness-age", "argv": ["--days", "3", "--to", "{date}"],
+             "foreach": {"dataset": "p", "limit": 1}, "columns": {"date": "date", "age": "fitnessAge"}}
+    garmin.fail("get_fitnessage_data", SERVER_ERROR, args=(days[0],))
+    b, _ = _run([_fa("p", days=1), child], previous=_prev(c=_section(["date", "age"], [])))
+    meta = b["datasets"]["c"]["meta"]
+    assert meta["day_errors"] == 1 and meta["errors"] == [] and meta["generated"] == GENERATED
+
+
+LAYOUT = ["week", "weekly_chart", "plan", "health",
+          {"title": "Shoes", "dataset": "shoes", "view": "table", "columns": ["name", "uuid"]},
+          {"title": "Rides", "dataset": "shoe_acts", "view": "line", "x": "start", "y": ["activity_id"]},
+          {"title": "Per shoe", "dataset": "shoe_acts", "view": "bar", "x": "parent.uuid", "y": ["activity_id"]},
+          "predictions", "activities"]
+
+
+def test_layout_round_trips_into_the_bundle(garmin, tmp_path) -> None:
+    recipe = tmp_path / "r.json"
+    recipe.write_text(json.dumps({"version": 1, "datasets": [SHOES, SHOE_ACTS], "layout": LAYOUT}))
+    code, doc = _cli("--check", "--recipe", str(recipe))
+    assert code == 0 and doc["data"]["valid"] is True
+    code, _ = _cli("--recipe", str(recipe))
+    assert code == 0 and json.loads(bundle_path().read_text())["layout"] == LAYOUT
+
+
+def test_bundle_without_layout_has_no_key(garmin, tmp_path) -> None:
+    code, _ = _cli("--recipe", str(_write_recipe(tmp_path / "r.json", [SHOES])))
+    assert code == 0 and "layout" not in json.loads(bundle_path().read_text())
+
+
+@pytest.mark.parametrize("args", [(), ("--check",)])
+def test_bad_layout_writes_nothing(garmin, tmp_path, args) -> None:
+    recipe = tmp_path / "r.json"
+    recipe.write_text(json.dumps({"version": 1, "datasets": [SHOES], "layout": ["nope"]}))
+    code, doc = _cli("--recipe", str(recipe), *args)
+    assert code == 2 and doc["error"]["message"].startswith("recipe: layout[0]: ")
+    assert not bundle_path().exists() and garmin.calls == []
+
+
+def test_second_export_waits_then_is_busy(garmin, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("pace.commands.export.LOCK_TIMEOUT_S", 0.3)
+    recipe = str(_write_recipe(tmp_path / "r.json", [SHOES]))
+    bundle = bundle_path()
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text('{"old": true}')
+    with locked(bundle):  # another export is writing this file
+        started = time.monotonic()
+        code, doc = _cli("--recipe", recipe)
+        assert time.monotonic() - started >= 0.3
+        assert code == 1 and doc["error"]["code"] == "internal" and "is busy" in doc["error"]["message"]
+        assert bundle.read_text() == '{"old": true}' and garmin.calls == []
+        assert _cli("--recipe", recipe, "--check")[0] == 0                      # takes no lock
+        assert _cli("--recipe", recipe, "--out", str(tmp_path / "other.json"))[0] == 0  # one lock per file
+    assert _cli("--recipe", recipe)[0] == 0
+
+
+def test_export_holds_the_lock_from_the_previous_bundle_to_the_write(garmin, tmp_path, monkeypatch) -> None:
+    from pace.commands import export as export_cmd
+
+    held: list[str] = []
+
+    def probe(name: str):
+        real = getattr(export_cmd, name)
+
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            with pytest.raises(PaceError, match="is busy"), locked(bundle_path(), timeout_s=0):
+                pass
+            held.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(export_cmd, name, wrapped)
+
+    for name in ("_previous", "run_recipe", "save_json"):
+        probe(name)
+    assert _cli("--recipe", str(_write_recipe(tmp_path / "r.json", [SHOES])))[0] == 0
+    assert held == ["_previous", "run_recipe", "save_json"]

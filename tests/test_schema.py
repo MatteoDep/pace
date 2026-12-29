@@ -239,6 +239,9 @@ def test_exportable_flags_and_export_block() -> None:
     assert not cmds["gear link"]["exportable"] and not cmds["diary show"]["exportable"]
     assert not any(c["exportable"] for c in cmds.values() if c.get("write") or c.get("local_write"))
     assert doc["export"]["max_calls_default"] == 60 and "--no-cache" in doc["export"]["refused_flags"]
+    assert doc["export"]["layout_sections"] == ["week", "weekly_chart", "plan", "health", "predictions", "activities"]
+    assert doc["export"]["layout_views"] == ["line", "bar", "table"]
+    assert "cached 10 minutes for activities of the last 48 hours, else one day" in cmds["activity show"]["help"]
 
 
 def test_exportable_static_names_exist() -> None:
