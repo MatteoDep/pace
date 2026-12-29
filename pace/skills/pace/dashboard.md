@@ -35,6 +35,7 @@ Another kind of chart or another design is a change to pace itself: say so.
 Switching from the claude.ai page, on the athlete's request, once they say the README's four checks passed:
 1. Apply what still waits on the artifact (Settings and Requests below), or let `/dash` do it.
    Go on only when `data/requests/pending` and `data/settings-pending` are both empty; otherwise (a failed request, "busy", an expired login) try again later.
+   When a document is left that can never be applied (no valid id), tell the athlete what it holds and let them decide whether to switch without it.
 2. `pace diary set dashboard.url <address>`, then Refresh as above.
 Until step 2 the claude.ai page is the one in use, and requests in `pace requests list` are the server's all the same.
 Never delete the artifact on your own: only when the athlete asks for it, after the switch.

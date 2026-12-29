@@ -550,7 +550,7 @@ def test_the_switch_waits_for_an_empty_old_page() -> None:
 def test_readme_sets_up_the_served_page() -> None:
     text = (ROOT / "README.md").read_text()
     part = re.sub(r"^ +", "", _section(text, "## Dashboard on your own devices"), flags=re.MULTILINE)
-    steps = ["\npace serve\n", "WorkingDirectory=%h/training\nExecStart=%h/.local/bin/pace serve\nRestart=on-failure",
+    steps = ["\npace serve\n", "WorkingDirectory=%h/training\nExecStart=%h/.local/bin/pace serve\nRestart=always",
              "WantedBy=default.target", "loginctl enable-linger", "tailscale serve --bg --https=8443 8788",
              "Add to Home screen"]
     at = [part.index(s) for s in steps]

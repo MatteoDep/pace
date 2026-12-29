@@ -206,7 +206,7 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
    [Service]
    WorkingDirectory=%h/training
    ExecStart=%h/.local/bin/pace serve
-   Restart=on-failure
+   Restart=always
 
    [Install]
    WantedBy=default.target
@@ -224,9 +224,10 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
    The service does not read your shell's profile, so if you set `PACE_HOME` or `GARMINTOKENS` there, add an `Environment=` line for each.
 
    WSL stops an idle distribution (after 15 seconds by default) and an idle virtual machine (after 60 seconds), even while systemd services run.
-   To change that, edit `%UserProfile%\.wslconfig` on Windows: `instanceIdleTimeout=-1` under `[general]` turns the first off, and `vmIdleTimeout` under `[wsl2]` sets the second in milliseconds.
+   To change that, edit `%UserProfile%\.wslconfig` on Windows: `instanceIdleTimeout=-1` under `[general]` turns the first off.
+   `vmIdleTimeout` under `[wsl2]` sets the second in milliseconds; you need it only if the virtual machine still stops with `instanceIdleTimeout=-1` set.
    The change takes effect after `wsl --shutdown`.
-   You also have to start WSL once after Windows starts.
+   Start WSL again after that, and once after each start of Windows: the server does not run before.
 
 3. Give your devices an HTTPS address for it.
    Install Tailscale on the phone and on the computer (under WSL, inside WSL), and turn on MagicDNS and HTTPS certificates for your tailnet in the Tailscale admin console.
@@ -240,6 +241,7 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
 
    `--bg` keeps the address after a restart of the computer.
    It looks like `https://box.example-tailnet.ts.net:8443/`.
+   The number after `--https=` must differ from the port of `pace serve` (8788, or your `--port`), or the server refuses your devices.
 
 4. Open that address in Chrome on the phone, then choose "Add to Home screen" in the menu.
 
