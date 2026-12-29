@@ -81,7 +81,7 @@ class Cache:
                     return cached[0], True, cached[1]
         value = await fetch()
         async with self._lock:
-            self._put(key, value, ttl(value) if callable(ttl) else ttl)
+            self._put(key, value, ttl if isinstance(ttl, int) else ttl(value))
         return value, False, 0
 
     def clear(self) -> int:
