@@ -3,6 +3,8 @@ import gzip
 import http.client
 import json
 import os
+import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -223,6 +225,39 @@ def test_page_and_its_headers(server):
 def test_every_web_file_is_served():
     files = {p.name for p in web.WEB_DIR.iterdir()}
     assert files == set(web.WEB_FILES)
+
+
+@pytest.fixture
+def web_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr(web, "WEB_DIR", shutil.copytree(web.WEB_DIR, tmp_path / "web"))
+    return web.WEB_DIR
+
+
+def test_worker_script_changes_with_every_file(server, web_copy):
+    status, head, first = ask(server, "GET", "/sw.js")
+    assert status == 200 and head["Cache-Control"] == "no-cache"
+    assert head["Content-Type"] == "text/javascript; charset=utf-8"
+    assert ask(server, "GET", "/sw.js")[2] == first and b"__" not in first
+    names = re.search(rb"FILES = '([^']*)'", first)[1].decode().split()
+    assert set(names) == set(web.WEB_FILES) - {"sw.js"}
+    seen = {first}
+    for path in sorted(web_copy.iterdir()):
+        path.write_bytes(path.read_bytes() + b"\n")
+        seen.add(ask(server, "GET", "/sw.js")[2])
+    assert len(seen) == 1 + len(web.WEB_FILES)
+
+
+def test_manifest_and_its_icons(server):
+    status, head, body = ask(server, "GET", "/manifest.json")
+    doc = json.loads(body)
+    assert status == 200 and head["Content-Type"] == "application/manifest+json"
+    assert (doc["name"], doc["display"], doc["start_url"]) == ("Training Load", "standalone", "/")
+    for icon in doc["icons"]:
+        status, head, png = ask(server, "GET", "/" + icon["src"])
+        size = f"{int.from_bytes(png[16:20])}x{int.from_bytes(png[20:24])}"
+        assert status == 200 and head["Content-Type"] == icon["type"] == "image/png"
+        assert png.startswith(b"\x89PNG") and size == icon["sizes"]
+    assert {icon["sizes"] for icon in doc["icons"]} == {"192x192", "512x512"}
 
 
 def test_no_path_escapes(server, home):

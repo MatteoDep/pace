@@ -12,7 +12,10 @@ import asyncio
 import json
 import math
 import os
+import random
 import re
+import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -28,12 +31,14 @@ RUN, RIDE = 1001, 1002
 #: Runs script if it ever reaches the page as markup.
 EVIL = '<img src=x onerror="window.__xss=1">'
 WAIT_S = 12
+CHECK_S = 45  # for one check
 
 
 # --- the server side, in the interpreter of --python ----------------------------------------
 
 def serve(port: int) -> None:
     """Serve on `port`; each line on stdin is a JSON command, answered by a line on stdout."""
+    import socket
     import threading
 
     from pace.serve import http, pending
@@ -52,8 +57,49 @@ def serve(port: int) -> None:
         def status(self) -> dict[str, Any]:
             return self.doc
 
+    faults: dict[str, Any] = {"next": [], "race": None}
+    posts: list[list[str]] = []
+
+    class Handler(http.Handler):
+        """Goes wrong on request: `busy` answers 503 without saving, `drop` saves and cuts the connection, `slow`
+        takes 2 s, and "race" makes up to 0.3 s of delay and one failure in three at random."""
+
+        cut = False
+
+        def _post(self, action: Any, keep: bool) -> Any:
+            fault = None
+            if self._path() != "/api/refresh":
+                fault = faults["next"].pop(0) if faults["next"] else None
+                if faults["race"]:
+                    time.sleep(faults["race"].random() * 0.3)
+                    fault = faults["race"].choice([None, None, None, None, "busy", "drop"])
+            if fault == "slow":
+                time.sleep(2)
+            if fault == "busy":
+                self.close_connection = True
+                return http._text(503, "busy")
+
+            def noted(worker: Any, doc: Any) -> Any:
+                if self._path() != "/api/refresh":
+                    posts.append([r["id"] for r in (doc if isinstance(doc, list) else [doc])])
+                return action(worker, doc)
+
+            answer = super()._post(noted, keep)
+            self.cut = fault == "drop"
+            return answer
+
+        def _send(self, answer: Any) -> None:
+            if self.cut:
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+            else:
+                super()._send(answer)
+
+    if os.environ.get("PAGE_CHECK_WEB"):
+        http.WEB_DIR = Path(os.environ["PAGE_CHECK_WEB"])
     worker = FakeWorker()
     server = http.make_server(port, worker, frozenset())
+    server.RequestHandlerClass = Handler
     threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
     print(server.server_port, flush=True)
     for line in sys.stdin:
@@ -67,6 +113,14 @@ def serve(port: int) -> None:
             out = pending.load()
         elif name == "refreshes":
             out = worker.refreshes
+        elif name == "faults":
+            faults["next"] = value
+        elif name == "race":
+            faults["race"] = None if value is None else random.Random(value)
+        elif name == "posts":
+            out = posts
+        elif name == "settings":
+            out = pending.settings()
         print(json.dumps(out), flush=True)
 
 
@@ -77,10 +131,13 @@ class Site:
         self.python, self.folder, self.port = python, folder, 0
         self.bundle_path = folder / "home" / "dashboard" / "bundle.json"
         self.bundle_path.parent.mkdir(parents=True)
+        self.web = folder / "web"  # its own copy, for a check to change
+        shutil.copytree(ROOT / "pace" / "serve" / "web", self.web)
         self.proc: asyncio.subprocess.Process | None = None
 
     async def start(self) -> None:
-        env = {**os.environ, "PACE_HOME": str(self.folder / "home"), "HOME": str(self.folder), "PYTHONPATH": str(ROOT)}
+        env = {**os.environ, "PACE_HOME": str(self.folder / "home"), "HOME": str(self.folder), "PYTHONPATH": str(ROOT),
+               "PAGE_CHECK_WEB": str(self.web)}
         with (self.folder / "server.log").open("ab") as log:
             self.proc = await asyncio.create_subprocess_exec(
                 self.python, str(Path(__file__).resolve()), "--serve", str(self.port), cwd=self.folder, env=env,
@@ -207,13 +264,16 @@ class Check:
             self.failures.append(message)
 
     def _console(self, message: Any) -> None:
-        icon = message.location.get("url", "").endswith("/favicon.ico")  # Chrome asks for it, the page has none
-        expected = "Failed to load resource" in message.text and (self.expect_errors or icon)
+        expected = ("Failed to load resource" in message.text and self.expect_errors
+                    or message.text == "Service Worker registration blocked by Playwright")
         self.ok(message.type not in ("error", "warning") or expected, f"console {message.type}: {message.text}")
 
-    async def open(self, scheme: str = "light", width: int = 390, routes: dict[str, Callable] | None = None) -> Any:
+    async def open(self, scheme: str = "light", width: int = 390, routes: dict[str, Callable] | None = None,
+                   scripts: tuple[str, ...] = ()) -> Any:
         ctx = await self.browser.new_context(color_scheme=scheme, viewport={"width": width, "height": 844},
-                                             has_touch=width < 600, is_mobile=width < 600, device_scale_factor=2)
+                                             has_touch=width < 600, is_mobile=width < 600, device_scale_factor=2,
+                                             # a worker would send around the routes; the page works without one too
+                                             service_workers="block" if routes else "allow")
         self.contexts.append(ctx)
         ctx.set_default_timeout(WAIT_S * 1000)
         await ctx.add_init_script("window.__csp = []; addEventListener('securitypolicyviolation', "
@@ -225,25 +285,54 @@ class Check:
         page.on("request", lambda r: self.ok(r.url.startswith(origin), f"request to another host: {r.url}"))
         for path, handler in (routes or {}).items():
             await page.route("**" + path, handler)
+        for script in scripts:
+            await page.add_init_script(script)
         await page.goto(origin)
         return page
+
+    async def again(self, page: Any) -> Any:
+        """The page in a new tab of the same phone, the old one closed."""
+        new = await page.context.new_page()
+        new.on("pageerror", lambda err: self.failures.append(f"page error: {err}"))
+        new.on("console", self._console)
+        if not page.is_closed():
+            await page.close()
+        await new.goto(f"http://127.0.0.1:{self.site.port}/")
+        return new
+
+    async def installed(self, page: Any) -> None:
+        """Wait until the worker controls the page and the last data is stored."""
+        await self.until(page, "navigator.serviceWorker.controller", "the worker controls the page")
+        end = time.monotonic() + WAIT_S
+        while not await page.evaluate("Promise.all(['/api/state', '/api/bundle'].map((p) => caches.match(p))).then((r) => r.every(Boolean))"):
+            if time.monotonic() > end:
+                self.failures.append("never happened: the last data is stored")
+                return
+            await asyncio.sleep(0.05)
 
     async def close(self) -> None:
         for ctx in self.contexts:
             for page in ctx.pages:
-                csp, xss = await page.evaluate("[window.__csp, window.__xss ?? null]")
+                if page.url == "about:blank":
+                    continue
+                csp, xss = await page.evaluate("[window.__csp ?? [], window.__xss ?? null]")
                 self.ok(not csp and xss is None, f"policy violations {csp}, script from data: {xss}")
             await ctx.close()
 
     async def until(self, page: Any, js: str, what: str) -> bool:
         """Wait until the JS expression holds; `what` is the failure's text."""
         end = time.monotonic() + WAIT_S
-        while not await page.evaluate(f"!!({js})"):  # not wait_for_function: the page's policy forbids its eval
+        while True:  # not wait_for_function: the page's policy forbids its eval
+            try:
+                if await page.evaluate(f"!!({js})"):
+                    return True
+            except Exception as err:  # noqa: BLE001 -- the page reloads itself for a new version
+                if "context was destroyed" not in str(err):
+                    raise
             if time.monotonic() > end:
                 self.failures.append(f"never happened: {what}")
                 return False
             await asyncio.sleep(0.05)
-        return True
 
     async def has(self, page: Any, selector: str, text: str) -> bool:
         js = f"(document.querySelector({json.dumps(selector)})?.innerText || '').includes({json.dumps(text)})"
@@ -501,7 +590,7 @@ async def check_sending(c: Check) -> None:
         await asyncio.sleep(0.1)
         if len(batches) > seen:
             seen = len(batches)
-            await c.until(page, "dash.state().send_notes.requests", "the page says why the presses wait")
+            await c.until(page, "dash.state().send_notes.request", "the page says why the presses wait")
             if len(batches) <= failing:
                 c.ok(await page.evaluate(phone) == 60, f"a press was lost after answer {seen}")
             await page.evaluate(soon)
@@ -768,6 +857,367 @@ async def check_applied_others(c: Check) -> None:
     c.ok(await page.evaluate(shown) == SHOE_B and "page updating" not in await page.inner_text(CARD), "the shoe waits after its section is newer")
 
 
+# --- on the phone ---------------------------------------------------------------------------
+
+WAITING = "[...document.querySelectorAll('#waiting .tl-wait')]"
+
+
+async def saved(c: Check, count: int, what: str) -> list[dict[str, Any]]:
+    """Wait until the server holds `count` requests; a moment later there must be no more."""
+    end, rows = time.monotonic() + WAIT_S, []
+    while time.monotonic() < end and len(rows) < count:
+        rows = (await c.site.tell("pending"))["waiting"]
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.3)
+    rows = (await c.site.tell("pending"))["waiting"]
+    c.ok(len(rows) == count, f"{what}: {len(rows)} saved, not {count}")
+    return rows
+
+
+async def sync_event(ctx: Any, port: int) -> Any:
+    """Fires Background Sync as Chrome does with the page closed; returns the empty tab it came from."""
+    tab = await ctx.new_page()
+    cdp = await ctx.new_cdp_session(tab)
+    found: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+    def registrations(event: dict[str, Any]) -> None:
+        for reg in event["registrations"]:
+            if f":{port}/" in reg["scopeURL"] and not reg["isDeleted"] and not found.done():
+                found.set_result(reg["registrationId"])
+
+    cdp.on("ServiceWorker.workerRegistrationUpdated", registrations)
+    await cdp.send("ServiceWorker.enable")
+    await cdp.send("ServiceWorker.dispatchSyncEvent", {
+        "origin": f"http://127.0.0.1:{port}", "registrationId": await asyncio.wait_for(found, WAIT_S), "tag": "outbox",
+        "lastChance": False})
+    return tab
+
+
+async def check_offline(c: Check) -> None:
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    await c.site.tell("status", {"running": "export", "errors": [
+        {"step": "export", "code": "auth_required", "message": "The Garmin login has expired.", "hint": None}]})
+    page = await c.open()
+    await c.has(page, "#messages", "The Garmin login has expired.")
+    await c.installed(page)
+    await c.site.stop()
+    page = await c.again(page)
+    await c.until(page, LOADED, "the page opens with the computer away")
+    await c.has(page, "#as-of", "Offline, data as of ")
+    c.ok(await page.inner_text("#refresh-button") == "Refresh" and await page.is_enabled("#refresh-button"), "an old job looks current")
+    c.ok("login has expired" not in await page.inner_text("#messages"), "an old error looks current")
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await page.click("#profile-button")
+    await page.select_option("#set-units", "imperial")
+    await page.click("#settings-form button")
+    await c.has(page, "[data-draw=settings-status]", "Waiting on this phone: units: imperial")
+    await c.has(page, "#waiting", "2 changes wait on this phone:")
+    listed = await page.inner_text("#waiting")
+    c.ok("RPE 8, Morning loop" in listed and "units: imperial" in listed and len(re.findall(r"\d\d:\d\d", listed)) == 2, f"the list: {listed}")
+    if c.shots:
+        await page.screenshot(path=c.shots / "offline-390.png")
+    page = await c.again(page)
+    await page.goto(f"http://127.0.0.1:{c.site.port}/index.html?x=1")  # the same page
+    await c.has(page, "#waiting", "2 changes wait on this phone:")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await c.site.start()
+    await page.evaluate(FRONT)
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    await c.until(page, "document.querySelector('#waiting').hidden", "nothing waits on the phone")
+    await saved(c, 1, "the press made offline")
+    c.ok((await c.site.tell("settings"))["units"] == "imperial", "the setting made offline")
+    await c.lacks(page, "#as-of", "Offline")
+
+
+async def check_asleep(c: Check) -> None:
+    """A computer that sleeps does not refuse the connection, it says nothing."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    c.site.proc.send_signal(signal.SIGSTOP)
+    began = time.monotonic()
+    page = await c.again(page)
+    await c.until(page, LOADED, "the page opens")
+    c.ok(time.monotonic() - began < 2, "the page waits for the computer before it draws")
+    c.ok("asking the computer" in await page.inner_text("#as-of"), "the header before an answer")
+    await c.has(page, "#as-of", "Offline, data as of ")
+    c.ok(2.5 < time.monotonic() - began < 5, f"offline after {time.monotonic() - began:.1f} s")
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await asyncio.sleep(0.5)
+    c.site.proc.send_signal(signal.SIGCONT)
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    await saved(c, 1, "the press made while it slept")
+
+
+async def check_background(c: Check) -> None:
+    """With the page closed, the sync event sends; the page shows it later, even without the computer."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    await c.site.stop()
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    tags = await page.evaluate("navigator.serviceWorker.ready.then((r) => r.sync.getTags())")
+    c.ok(tags == ["outbox"], f"the background send is asked for: {tags}")
+    await page.evaluate("dash.saveSettings({units: 'bad'}); 0")
+    await c.until(page, "dash.state().held.length === 2", "both wait")
+    await page.close()
+    await c.site.start()
+    tab = await sync_event(page.context, c.site.port)
+    await saved(c, 1, "the press sent in the background")
+    await asyncio.sleep(0.5)  # the worker's copy of the state
+    await c.site.stop()
+    page = await c.again(tab)
+    await c.has(page, CARD, "Sent to the computer: RPE 8")
+    await page.click("#profile-button")
+    await c.has(page, "[data-draw=settings-status]", "Not saved: settings (")
+    c.ok(await page.is_hidden("#waiting"), "nothing waits on the phone")
+
+
+async def check_dropped(c: Check) -> None:
+    """The server saves, the answer is lost."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.site.tell("faults", ["drop"])
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    await c.until(page, "!dash.state().held.length", "the press left the phone")
+    ids = [i for post in await c.site.tell("posts") for i in post]
+    c.ok(len(ids) >= 2 and len(set(ids)) == 1, f"the press was sent again with its id: {ids}")
+    await saved(c, 1, "the press sent twice")
+
+
+async def check_together(c: Check) -> None:
+    """Page and worker send the same press at the same time, with their lock and without."""
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    await c.site.tell("faults", ["slow", "slow"])
+    await page.evaluate("""Object.defineProperty(navigator, 'locks', {value: undefined});
+        dash.send([{op: 'effort.set', params: {activity_id: 1001, rpe: 8}}]); 0""")
+    await sync_event(page.context, c.site.port)
+    await asyncio.sleep(2.2)
+    await saved(c, 1, "one press from page and worker")
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+
+
+async def check_new_version(c: Check) -> None:
+    """A new page replaces the open one once, not over unsaved input, and leaves what waits alone."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    loads: list[str] = []
+    page.on("load", lambda _: loads.append("load"))
+    await c.site.stop()
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    index = c.site.web / "index.html"
+    old = index.read_text(encoding="utf-8")
+    index.write_text(old.replace("<h1 class=\"tl-title\">Training Load", "<h1 class=\"tl-title\">Version two"), encoding="utf-8")
+    await c.site.start()
+    await c.site.tell("faults", ["busy"] * 200)
+    await page.fill("#weigh-value", "70.5")
+    await page.evaluate(FRONT)
+    await c.until(page, "dash.state().send_notes.request", "the press still waits")
+    await asyncio.sleep(1.5)
+    c.ok(not loads and await page.input_value("#weigh-value") == "70.5", "the new version took unsaved input away")
+    await page.fill("#weigh-value", "")
+    await page.dispatch_event("#weigh-value", "change")
+    await c.has(page, "h1", "Version two")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await asyncio.sleep(1)
+    c.ok(len(loads) == 1, f"{len(loads)} reloads for one new version")
+    broken = c.site.web / "views.js"  # an install that fails leaves the old version at work
+    views = broken.read_bytes()
+    index.write_text(old.replace("Training Load</h1>", "Version three</h1>"), encoding="utf-8")
+    broken.unlink()
+    await page.evaluate(FRONT)
+    await asyncio.sleep(0.5)
+    await page.reload()
+    await c.has(page, "h1", "Version two")
+    broken.write_bytes(views)
+    await page.fill("#weigh-value", "70.5")
+    await page.evaluate(FRONT)
+    await asyncio.sleep(1)
+    c.ok("two" in await page.inner_text("h1"), "the new version took unsaved input away")
+    await page.evaluate("Object.defineProperty(document, 'visibilityState', {value: 'hidden', configurable: true}); " + FRONT)
+    await c.has(page, "h1", "Version three")
+    await c.site.tell("faults", [])
+    await saved(c, 1, "the press that waited through three versions")
+    kept = await page.evaluate("caches.keys()")
+    c.ok(len([k for k in kept if k.startswith("pace.page.")]) == 1, f"old caches stay: {kept}")
+
+
+async def check_discard(c: Check) -> None:
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    answers = [False, True, True]
+    page.on("dialog", lambda d: asyncio.ensure_future(d.accept() if answers.pop(0) else d.dismiss()))
+    await c.site.stop()
+    await press(page, "rpe", "8")
+    await c.has(page, "#waiting", "RPE 8, Morning loop")
+    await press(page, "feel", "weak")
+    await c.has(page, "#waiting", "2 changes wait")
+    first = "#waiting .tl-wait:nth-of-type(1) button"
+    await page.click(first)
+    await asyncio.sleep(0.2)
+    c.ok(await page.evaluate(f"{WAITING}.length") == 2, "a discard that was not confirmed")
+    await page.click(first)
+    await c.lacks(page, "#waiting", "RPE 8")
+    await c.lacks(page, CARD, "RPE 8")
+    page = await c.again(page)
+    await c.has(page, "#waiting", "1 change waits on this phone:")
+    await c.site.start()
+    await page.evaluate(FRONT)
+    rows = await saved(c, 1, "after the discard")
+    c.ok(rows and rows[0]["params"] == {"activity_id": RUN, "feel": "weak"}, f"the discarded press arrived: {rows}")
+    # one that is on its way: the page tells what the computer says
+    await c.has(page, CARD, "Waiting on the computer")
+    await c.site.tell("faults", ["slow"])
+    await page.evaluate("""dash.send([{op: 'effort.set', params: {activity_id: 1001, rpe: 3}}]);
+        const look = setInterval(() => {
+            const row = dash.state().held[0];
+            if (row) { clearInterval(look); setTimeout(() => dash.discard(row.id), 500); }
+        }, 20); 0""")
+    await c.has(page, "#waiting", "Discarded while it was being sent, the computer may have it: RPE 3")
+    await c.has(page, CARD, "RPE 3")
+    await c.until(page, "document.querySelector('#waiting').hidden", "the note goes once the computer answered")
+    await saved(c, 2, "the press discarded too late")
+
+
+async def check_no_storage(c: Check) -> None:
+    """Without IndexedDB, or with a full disk, a press is sent at once and not reported as kept."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    gone = "Object.defineProperty(window, 'indexedDB', {value: undefined});"
+    bare = "for (const k of ['caches', 'BroadcastChannel']) Object.defineProperty(window, k, {value: undefined});" \
+           "Object.defineProperty(navigator, 'locks', {value: undefined}); Object.defineProperty(navigator, 'serviceWorker', {value: undefined});"
+    full = "IDBObjectStore.prototype.add = () => { throw new DOMException('full', 'QuotaExceededError'); };"
+    for i, script in enumerate((gone + bare, full)):
+        page = await c.open(scripts=(script,))
+        await c.until(page, LOADED, "the page is drawn")
+        await press(page, "rpe", str(7 + i))
+        await c.has(page, CARD, f"Waiting on the computer: RPE {7 + i}")
+        c.ok(await page.is_hidden("#messages"), "a press that was sent at once needs no warning")
+        await c.site.stop()
+        await press(page, "feel", ("weak", "strong")[i])
+        await c.has(page, "#messages", "This browser could not store a change: lost if you close the page before the computer has it.")
+        await c.has(page, CARD, "Waiting in this open page only: feel")
+        c.ok("on this phone" not in await page.inner_text("body"), "a press in memory is reported as kept")
+        await c.site.start()
+        await page.evaluate(FRONT)
+        await c.until(page, "!dash.state().held.length", "the press left the page")
+        await saved(c, 2, "presses from memory")
+        await c.site.settle("applied")
+
+
+async def check_old_rows(c: Check) -> None:
+    """Rows and copies of another version of the page."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    await c.site.stop()
+    page = await c.again(page)
+    await c.has(page, "#as-of", "Offline")
+    await page.evaluate("""(async () => {
+        const db = await new Promise((ok) => { const r = indexedDB.open('pace'); r.onsuccess = () => ok(r.result); });
+        const tx = db.transaction('items', 'readwrite'), add = (row) => tx.objectStore('items').add(row);
+        add({kind: 'later', body: {id: 'a', x: 1}});
+        add({kind: 'request', body: 7});
+        add({kind: 'request', body: {id: 'odd', at: 5, op: 'nap.set', params: null}});
+        add({kind: 'request', body: {id: 'odd2', at: 'x', op: 'weight.add', params: {}}});
+        add({kind: 'request', body: {id: 'good', at: new Date().toISOString(), op: 'effort.set', params: {activity_id: 1001, rpe: 8}}});
+        await new Promise((ok) => { tx.oncomplete = ok; });
+        db.close();
+        const c = await caches.open('pace.data');
+        await c.put('/api/state', new Response(JSON.stringify({settings: 5, waiting: [null, 3, {id: 'good', op: 'effort.set', params: {activity_id: 1001, rpe: 8}}], outcomes: 'x', errors: {}})));
+    })()""")
+    page = await c.again(page)
+    await c.has(page, "#waiting", "5 changes wait on this phone:")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    c.ok("Sent to the computer" not in await page.inner_text(CARD), "the old state shows the press a second time")
+    await page.evaluate("caches.open('pace.data').then((c) => c.put('/api/bundle', new Response('{')))")
+    page = await c.again(page)
+    await c.has(page, "#messages", "No data on this phone yet.")
+    await c.site.start()
+    await page.evaluate(FRONT)
+    await c.until(page, LOADED, "drawn from the computer")
+    await saved(c, 1, "the usable press")
+    await c.has(page, "#waiting", "2 changes wait on this phone:")
+    c.ok(await page.locator("#waiting", has_text="a change of another version of this page").count(), "the unfamiliar rows are kept")
+
+
+async def check_order(c: Check) -> None:
+    """A settings change is sent again before a later one."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.site.tell("faults", ["drop", "busy", "busy"])
+    await page.evaluate("[5, 6, 7].forEach((n) => dash.saveSettings({weight_days: n})); 0")
+    await c.until(page, "!dash.data('settings_pending').data.length", "all settings left")
+    c.ok((await c.site.tell("settings"))["weight_days"] == 7, "an older setting came last")
+    order = list(dict.fromkeys(i for post in await c.site.tell("posts") for i in post))
+    c.ok(len(order) == 3, f"settings sent: {order}")
+
+
+def race(seed: int) -> Callable:
+    async def check(c: Check) -> None:
+        """Page and worker send at random moments, one POST in three fails, half of those after it was saved."""
+        c.expect_errors = True
+        c.site.write(make_bundle())
+        page = await c.open()
+        await c.until(page, LOADED, "the page is drawn")
+        await c.installed(page)
+        await c.site.tell("race", seed)
+        rnd = random.Random(seed)
+        await page.evaluate("""window.bad = []; window.seen = new Set(); let last = 0;
+            dash.onData(() => {
+                const ids = dash.data('requests_pending').data.map((r) => r.id);
+                if (new Set(ids).size !== ids.length) bad.push('twice');
+                seen.forEach((id) => { if (!ids.includes(id)) bad.push('lost ' + id); });
+                ids.forEach((id) => seen.add(id));
+                const days = dash.data('settings_pending').data[0]?.weight_days ?? dash.data('settings_current').data[0]?.weight_days;
+                if (days < last) bad.push(`settings back ${last} -> ${days}`);
+                last = days;
+            }); 0""")
+        tabs = []
+        for i in range(10):
+            await page.evaluate(f"dash.send([{{op: 'effort.set', params: {{activity_id: {6000 + i}, rpe: 5}}}}]); "
+                                f"dash.saveSettings({{weight_days: {20 + i}}}); 0")
+            if i % 3 == 0:
+                tabs.append(await sync_event(page.context, c.site.port))
+            await asyncio.sleep(rnd.random() * 0.4)
+            await page.evaluate(FRONT)
+        for tab in tabs:
+            await tab.close()
+        await c.until(page, "!dash.state().held.length", "everything left the phone")
+        await c.site.tell("race", None)
+        rows = await saved(c, 10, "presses of the race")
+        c.ok({r["params"]["activity_id"] for r in rows} == {6000 + i for i in range(10)}, "each press once")
+        c.ok((await c.site.tell("settings"))["weight_days"] == 29, "the last setting")
+        bad = await page.evaluate("bad")
+        c.ok(not bad, f"what the page showed: {bad[:4]}")
+    return check
+
+
 CHECKS: dict[str, Callable] = {
     **{f"look {scheme} {width}": look(scheme, width) for scheme in ("light", "dark") for width in (390, 1200)},
     "press": check_press, "open list": check_open_list, "refused": check_refused, "layout": check_layout,
@@ -775,6 +1225,9 @@ CHECKS: dict[str, Callable] = {
     "settings": check_settings, "no data": check_no_data, "own ids": check_own_ids, "two weights": check_two_weights,
     "stuck settings": check_stuck_settings, "bundle fails": check_bundle_fails, "gone in a job": check_away_in_a_job,
     "stale empty": check_stale_empty, "polling": check_polling, "applied others": check_applied_others,
+    "offline": check_offline, "asleep": check_asleep, "background": check_background, "dropped": check_dropped, "together": check_together,
+    "new version": check_new_version, "discard": check_discard, "no storage": check_no_storage, "old rows": check_old_rows,
+    "order": check_order, **{f"race {seed}": race(seed) for seed in (1, 2, 3)},
 }
 
 
@@ -784,8 +1237,9 @@ async def run_one(name: str, browser: Any, python: str, folder: Path, shots: Pat
     c = Check(name, browser, site, shots)
     try:
         await site.start()
-        await CHECKS[name](c)
-        await c.close()
+        async with asyncio.timeout(CHECK_S):  # a promise of the page may never settle
+            await CHECKS[name](c)
+            await c.close()
     except Exception as err:  # noqa: BLE001 -- the other checks go on
         c.failures.append(f"{type(err).__name__}: {str(err)[:300]}")
     finally:

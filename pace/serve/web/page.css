@@ -106,6 +106,8 @@ body { margin: 0; padding: 20px 16px 48px; background: var(--color-bg); font-siz
 .tl-parts { display: flex; flex-direction: column; gap: var(--cds-gap-lg); min-width: 0; }
 .tl-parts > * { min-width: 0; }
 .tl-messages { display: flex; flex-direction: column; gap: var(--cds-gap-sm); padding: var(--cds-pad-md); border: 1px solid var(--color-border-line); border-radius: var(--cds-radius); background: var(--color-panel); }
+.tl-wait { display: flex; align-items: center; justify-content: space-between; gap: var(--cds-gap-sm); }
+.tl-wait .tl-btn { flex: none; }
 .tl p.tl-small { margin: 0; overflow-wrap: anywhere; }
 .tl-messages .tl-small { color: var(--color-fg); }
 .tl .tl-small.tl-pending { color: var(--color-warn); }

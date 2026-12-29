@@ -925,7 +925,7 @@ Tailscale sets `Tailscale-User-Login` for users of the tailnet and removes a cop
 
 | Route | Answer |
 |---|---|
-| `GET /` and the page's files | the file; any other path is 404 |
+| `GET /` and the page's files | the file; any other path is 404. `sw.js` gets its version filled in for each request, a hash of all the page's files |
 | `GET /api/state` | `{"settings", "waiting", "outcomes", "bundle", "storage_error", "running", "last_refresh", "errors"}` |
 | `GET /api/bundle` | the bundle file with an `ETag`, gzipped when accepted; 304 when `If-None-Match` holds the tag, 404 when there is no bundle yet |
 | `POST /api/requests` | a JSON list of `{"id", "at", "op", "params"}` -> `{"results": [{"id", "status", "reason"}]}`, status `waiting`, `applied` or `refused`; the waiting ones are saved, and applied next |
@@ -960,7 +960,26 @@ What the page sends, and when it may forget it:
   A section the recipe leaves out has nothing to wait for.
 - A refused request shows its reason for 7 days, or until a later one changes the same thing: the shoe, the RPE or the feel of that activity, or the weight of that day.
 
-The page asks for the state every 3 s while something waits or runs, else every 60 s, and only while it is visible; it loads the bundle again when `bundle` changes.
+What waits on the phone is in the browser's IndexedDB, which the page and its service worker share:
+- A press is stored before it is sent, and "Waiting on this phone" shows only once it is stored.
+  When it cannot be stored, the page keeps it in memory, sends it at once, and says that it is lost if the page closes first.
+- The page sends when it opens, comes back to the front or gets the network back, right after a press, and while it polls.
+  Background Sync (tag `outbox`) lets the service worker send with the page closed: Chrome tries three times within about 20 minutes, and after that the change waits for the next open.
+- Page and worker take the same Web Lock for each kind around a send.
+  A lock is waited for only as long as one send may take, so an `id` can still arrive twice at once, and the server must take it once.
+- A settings change is sent only after the one before it was answered.
+  The reason of a refused one is stored for the page, whoever sent it.
+- The page lists what waits while the computer does not take it, each with its time and a `Discard` button.
+  A discarded change that was being sent at that moment may have arrived: the page says so until the computer's state tells.
+- A stored row that this version of the page cannot send is listed and kept until the athlete discards it.
+
+The page draws its copies of the last state and bundle at once, then asks the computer; without an answer in 3 s it shows "Offline, data as of ...".
+While offline it shows no error, running job or storage problem of the old state, and a change that waits on the phone is shown as such, whatever that state says about it.
+The service worker answers the page's own files from its copy and never answers `/api/`.
+A new version is copied completely or not at all, and then reloads an open page once: when no form has unsaved input, or when the page is hidden.
+The copies hold training and health data; clearing the site's data in the browser removes them, and with them what still waits.
+
+The page asks for the state every 3 s while something waits or runs, and in the first minute after it opens without an answer, else every 60 s, and only while it is visible; it loads the bundle again when `bundle` changes.
 "Data as of" on the page is the oldest `generated` of the bundle's sections, never `last_refresh`; a stale section without rows does not count.
 
 `/api/` answers are `Cache-Control: no-store`, the rest `no-cache`, and every answer has a content security policy that lets the page load from and talk to this server only.

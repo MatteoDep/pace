@@ -6,6 +6,7 @@ tailnet, not for Funnel or tagged devices. `refusal` rests on that.
 """
 
 import gzip
+import hashlib
 import json
 import re
 import sys
@@ -28,10 +29,11 @@ HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
 WEB_DIR = Path(__file__).parent / "web"
 TEXT, JSON = "text/plain; charset=utf-8", "application/json"
-_CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
+_CSS, _JS, _PNG = "text/css; charset=utf-8", "text/javascript; charset=utf-8", "image/png"
 #: Every file of the page and its type; nothing else on disk is ever served.
 WEB_FILES = {"index.html": "text/html; charset=utf-8", "theme.css": _CSS, "page.css": _CSS, "d3.min.js": _JS,
-             "dash.js": _JS, "page.js": _JS, "views.js": _JS, "LICENSE-d3": TEXT}
+             "outbox.js": _JS, "dash.js": _JS, "page.js": _JS, "views.js": _JS, "sw.js": _JS,
+             "manifest.json": "application/manifest+json", "icon-192.png": _PNG, "icon-512.png": _PNG, "LICENSE-d3": TEXT}
 SECURITY = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -151,6 +153,20 @@ def _bundle(match: str, encodings: str) -> Answer:
     return Answer(200, body, JSON, headers)
 
 
+def _file(name: str) -> bytes:
+    body = (WEB_DIR / name).read_bytes()
+    if name != "sw.js":
+        return body
+    # The service worker names its version and what it keeps. Worked out now: a changed file must reach the phone
+    # without a restart, and the browser takes a new worker only when these bytes change.
+    version = hashlib.sha256()
+    for other in sorted(WEB_FILES):
+        content = (WEB_DIR / other).read_bytes()
+        version.update(f"{other} {len(content)}\n".encode() + content)
+    files = " ".join(sorted(WEB_FILES.keys() - {"sw.js"}))
+    return body.replace(b"__VERSION__", version.hexdigest()[:16].encode()).replace(b"__FILES__", files.encode())
+
+
 # --- what the page sends --------------------------------------------------------------------
 
 def _bad(message: str) -> PaceError:
@@ -238,7 +254,7 @@ class Handler(BaseHTTPRequestHandler):
                 return _state(self.server.worker)
             if path == "/api/bundle":
                 return _bundle(self.headers.get("If-None-Match", ""), self.headers.get("Accept-Encoding", ""))
-            return Answer(200, (WEB_DIR / name).read_bytes(), WEB_FILES[name])
+            return Answer(200, _file(name), WEB_FILES[name])
         except Exception:  # noqa: BLE001 -- the client gets an answer, the log the reason
             _log(traceback.format_exc())
             return _text(500, "Unexpected error; see the log of pace serve.")

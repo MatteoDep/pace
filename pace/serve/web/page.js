@@ -97,6 +97,7 @@ window.TL.pendingRow = pendingRow;
 let dirty = false, settingsSaved = false;
 const settled = () => ['settings_current', 'settings_pending'].every((id) => ['ok', 'missing'].includes(dash.data(id).status));
 const isOpen = () => [...document.querySelectorAll('#profile-button')].some((b) => b.getAttribute('aria-expanded') === 'true');
+dash.unsaved(() => dirty && isOpen());
 const syncForm = () => {
   const ready = settled();
   document.querySelectorAll('#settings-form button[type="submit"]').forEach((b) => { b.disabled = !ready; });
@@ -235,11 +236,14 @@ dash.draw('chart', (el) => {
   el.style.position = 'relative';
   el.replaceChildren(svg.node(), tip);
 });
+const SETTING_NAMES = { weight_days: (v) => v === 0 ? 'weight: never ask' : 'weight: every ' + v + ' days', gear: (v) => 'shoe check: ' + (v ? 'on' : 'off'), units: (v) => 'units: ' + v };
+const describeSettings = (row) => Object.keys(SETTING_NAMES).filter((k) => row[k] != null).map((k) => SETTING_NAMES[k](row[k])).join(', ');
+// IN_MEMORY when a change of this kind could not be stored.
+const waitsWhere = (kind) => (dash.state().held.some((r) => r.kind === kind && !r.kept && !r.discarded) ? IN_MEMORY : '');
 dash.draw('settings-status', (el) => {
-  const row = window.TL.pendingRow(), refused = dash.state().settings_refused;
-  const names = { weight_days: (v) => v === 0 ? 'weight: never ask' : 'weight: every ' + v + ' days', gear: (v) => 'shoe check: ' + (v ? 'on' : 'off'), units: (v) => 'units: ' + v };
-  const keys = Object.keys(row);
-  el.textContent = keys.length ? 'Waiting on this phone: ' + keys.map((k) => names[k](row[k])).join(', ') : (refused ? `Not saved: settings (${refused})` : (settingsSaved ? 'Saved.' : 'No changes waiting.'));
+  const row = window.TL.pendingRow(), last = dash.state().settings_refused;
+  const refused = last && Date.now() - Date.parse(last.time) < REFUSED_DAYS * 86400e3 ? last.reason : '';
+  el.textContent = Object.keys(row).length ? (waitsWhere('settings') || 'Waiting on this phone') + ': ' + describeSettings(row) : (refused ? `Not saved: settings (${refused})` : (settingsSaved ? 'Saved.' : 'No changes waiting.'));
 });
 function METRIC_LABEL(m) { return m === 'km' ? 'distance' : (m === 'hours' ? 'time' : 'climb'); }
 // Formatting shared by the calcs and drawings below.
@@ -488,22 +492,28 @@ const refusedReqs = () => dash.data('requests_refused').data.filter((r) => Date.
 const shoeNames = () => { const s = dash.data('shoes'); return new Map(s.status === 'ok' ? s.data.map((x) => [x.uuid, x.name]) : []); };
 const describe = (req, names) => {
   if (req.op === 'shoe.set') return 'shoe ' + (names.get(req.params.gear_uuid) || 'unknown');
-  if (req.op === 'effort.set') return [req.params.rpe != null ? 'RPE ' + req.params.rpe : '', req.params.feel ? 'feel ' + (TLh.FEEL_NAMES[req.params.feel] || req.params.feel) : ''].filter(Boolean).join(', ');
-  if (req.op === 'weight.add') return TLh.kgLabel(Number(req.params.kg), impNow()) + ' on ' + TLh.fmtDay(TLh.day(req.params.date));
+  if (req.op === 'effort.set') return [req.params.rpe != null ? 'RPE ' + req.params.rpe : '', req.params.feel ? 'feel ' + (TLh.FEEL_NAMES[req.params.feel] || req.params.feel) : ''].filter(Boolean).join(', ') || 'a change';
+  if (req.op === 'weight.add' && Number.isFinite(req.params.kg) && isDay(req.params.date)) return TLh.kgLabel(Number(req.params.kg), impNow()) + ' on ' + TLh.fmtDay(TLh.day(req.params.date));
   return 'a change';
 };
-const STATES = { phone: 'Waiting on this phone', computer: 'Waiting on the computer', applied: 'Saved to Garmin, page updating' };
+const IN_MEMORY = 'Waiting in this open page only';
+const STATES = { phone: 'Waiting on this phone', memory: IN_MEMORY, computer: 'Waiting on the computer', applied: 'Saved to Garmin, page updating' };
+const OLD_STATES = { ...STATES, computer: 'Sent to the computer', applied: 'Saved to Garmin' }; // the computer is away: nobody knows more
 const line = (text, cls) => Object.assign(document.createElement('p'), { className: 'tl-small ' + cls, textContent: text });
 const refusedLine = (r, names) => line(`Not saved: ${describe(r, names)}` + (r.reason ? ` (${r.reason})` : ''), 'tl-bad');
 // Where each request is: one line per state, then one per refused request.
 const stateLines = (pending, refused, names) => [
   ...Object.keys(STATES).map((state) => [state, pending.filter((r) => r.state === state)]).filter(([, rows]) => rows.length)
-    .map(([state, rows]) => line(`${STATES[state]}: ${rows.map((r) => describe(r, names)).join('; ')}`, 'tl-pending')),
+    .map(([state, rows]) => line(`${(rows[0].old ? OLD_STATES : STATES)[state]}: ${rows.map((r) => describe(r, names)).join('; ')}`, 'tl-pending')),
   ...refused.map((r) => refusedLine(r, names)),
 ];
 const showEl = (sel, on) => document.querySelectorAll(sel).forEach((e) => { e.hidden = !on; });
 
 // Weigh-in form.
+dash.unsaved(() => {
+  const v = document.querySelector('#weigh-value'), dt = document.querySelector('#weigh-date');
+  return !!v.value || v.validity.badInput || dt.value !== weighDay;
+});
 const ymd = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 let weighDay = ymd(new Date()); // the date filled in, renewed on a page left open past midnight
 document.querySelectorAll('#weigh-date').forEach((el) => { el.value = weighDay; });
@@ -556,6 +566,7 @@ document.querySelectorAll('#weigh-form').forEach((form) => form.addEventListener
 // Activities carousel. Choices not yet sent are kept per activity, so a redraw keeps them. A card whose content
 // is the same keeps its element: replacing it would close a list that is open on the phone.
 const drafts = {};
+dash.unsaved(() => Object.values(drafts).some((d) => Object.keys(d).length));
 let cards = new Map(); // activity id -> {content, node}
 dash.onData(() => {
   const C = dash.data('carousel');
@@ -634,6 +645,7 @@ dash.draw('carousel', (el) => {
       const ch = changes();
       if (!ch.length) return;
       delete drafts[a.id];
+      send.disabled = true;
       dash.send(ch); // the card is drawn again with these on top
     });
     refresh();
@@ -791,8 +803,11 @@ document.querySelector('#refresh-button').addEventListener('click', () => dash.r
 dash.onData(() => {
   const s = dash.state(), at = oldest(Object.values(s.sections || {}));
   const el = document.querySelector('#as-of'), button = document.querySelector('#refresh-button');
-  el.hidden = !at;
-  if (at) el.textContent = 'Data as of ' + (at.toDateString() === new Date().toDateString() ? clock(at) : dayAndTime(at));
+  const offline = s.reachable === false;
+  const when = at && (at.toDateString() === new Date().toDateString() ? clock(at) : dayAndTime(at));
+  el.hidden = !at && !offline;
+  if (offline) el.textContent = at ? `Offline, data as of ${when}` : 'Offline';
+  else if (at) el.textContent = `Data as of ${when}` + (s.reachable === null ? ', asking the computer for newer' : '');
   button.disabled = s.refreshing;
   button.textContent = s.refreshing ? 'Refreshing...' : 'Refresh';
 });
@@ -816,10 +831,14 @@ let messagesNow = '';
 dash.onData(() => {
   const s = dash.state(), out = []; // [class, text, command]
   if (s.sections && !Object.keys(s.sections).length) out.push(['', 'The latest export has no data.']);
+  if (!s.sections && s.reachable === false) out.push(['', 'No data on this phone yet.']);
   if (!s.sections && 'bundle' in s && !s.bundle) out.push(['', 'No data yet: the first export is on its way.']);
-  if (s.send_notes.settings) out.push(['tl-pending', `Settings wait on this phone. ${s.send_notes.settings} Trying again.`]);
-  if (s.send_notes.requests) out.push(['tl-pending', `Changes wait on this phone. ${s.send_notes.requests} Trying again.`]);
-  if (s.note && !s.send_notes.settings && !s.send_notes.requests) out.push(['', s.note + ' Trying again.']);
+  if (s.send_notes.settings) out.push(['tl-pending', `${waitsWhere('settings') ? 'Settings are not sent yet.' : 'Settings wait on this phone.'} ${s.send_notes.settings} Trying again.`]);
+  if (s.send_notes.request) out.push(['tl-pending', `${waitsWhere('request') ? 'Changes are not sent yet.' : 'Changes wait on this phone.'} ${s.send_notes.request} Trying again.`]);
+  const lost = s.held.filter((r) => !r.kept && !r.discarded).length;
+  if (lost) out.push(['tl-bad', `This browser could not store ${lost === 1 ? 'a change' : lost + ' changes'}: lost if you close the page before the computer has ${lost === 1 ? 'it' : 'them'}.`]);
+  if (s.discard_note) out.push(['tl-bad', s.discard_note]);
+  if (s.note && !s.send_notes.settings && !s.send_notes.request) out.push(['', s.note + ' Trying again.']);
   if (s.bundle_note) out.push(['', s.bundle_note + ' Trying again.']);
   if (s.storage_error) out.push(['tl-bad', String(s.storage_error)]);
   (s.errors || []).forEach((e) => out.push(['tl-bad', String(e.message), commandOf(e.hint)]));
@@ -831,4 +850,34 @@ dash.onData(() => {
   const box = document.querySelector('#messages');
   box.hidden = !out.length;
   box.replaceChildren(...out.flatMap(([cls, text, command]) => [line(text, cls), ...(command ? [commandRow(command)] : [])]));
+});
+
+// What waits on this phone, while the computer does not take it: each change with its time and a way to discard it.
+let waitingNow = '';
+dash.onData(() => {
+  const s = dash.state(), names = shoeNames(), box = document.querySelector('#waiting');
+  const C = dash.data('carousel'), acts = new Map(C.status === 'ok' ? C.data.map((a) => [a.id, a.name]) : []);
+  const show = s.held.length && (!s.reachable || s.send_notes.settings || s.send_notes.request || s.held.some((r) => !r.kind || !r.kept || r.discarded));
+  const rows = !show ? [] : s.held.map((r) => {
+    const params = typeof r.body.params === 'object' && r.body.params !== null ? r.body.params : {}, at = new Date(r.body.at);
+    const what = r.kind === 'settings' ? describeSettings(r.body) || 'a change' : r.kind ? describe({ op: r.body.op, params }, names) : 'a change of another version of this page';
+    const of = r.kind === 'request' ? acts.get(String(params.activity_id)) : null;
+    return { id: r.id, discarded: !!r.discarded, text: [what + (of ? ', ' + of : ''), ...(Number.isNaN(+at) ? [] : [dayAndTime(at)])].join(' \u00b7 ') };
+  });
+  if (JSON.stringify(rows) === waitingNow) return; // a button keeps its place under the finger
+  waitingNow = JSON.stringify(rows);
+  const n = rows.filter((r) => !r.discarded).length;
+  box.hidden = !rows.length;
+  box.replaceChildren(...(n ? [line(`${n === 1 ? '1 change waits' : n + ' changes wait'} ${s.held.some((r) => !r.kept) ? 'to be sent' : 'on this phone'}:`, '')] : []), ...rows.map((r) => {
+    if (r.discarded) return line(`Discarded while it was being sent, the computer may have it: ${r.text}`, 'tl-pending');
+    const row = Object.assign(document.createElement('div'), { className: 'tl-wait' });
+    const button = Object.assign(document.createElement('button'), { type: 'button', className: 'tl-btn', textContent: 'Discard' });
+    button.addEventListener('click', () => {
+      if (!confirm(`Discard this change for good? ${r.text}`)) return;
+      button.disabled = true;
+      dash.discard(r.id).then(() => { button.disabled = false; });
+    });
+    row.append(line(r.text, ''), button);
+    return row;
+  }));
 });

@@ -1,6 +1,6 @@
-// The page's data and what it sends. `window.dash`:
+// The page's data and what it sends, on top of outbox.js. `window.dash`:
 //   data(id) -> {status: 'loading' | 'ok' | 'missing' | 'error', data}: a dataset of the bundle, a calc, or one of
-//     settings_current, settings_pending, requests_pending (rows with state phone, computer or applied) and
+//     settings_current, settings_pending, requests_pending (rows with state phone, memory, computer or applied) and
 //     requests_refused
 //   rows(id): the bundle's dataset of that name, whatever the page itself calls so (a recipe picks its ids freely)
 //   calc(id, {inputs, optional, fn}): a dataset worked out from others; an `optional` one that is missing is null
@@ -9,15 +9,20 @@
 //   onData(fn): called after every change, before the drawings
 //   params(), setParams(obj): the page's choices, kept in this browser
 //   send(requests), saveSettings(change), refresh(): what goes to the computer
-//   state(): the server's state and how the page is doing
+//   discard(id): removes a change that waits on this phone
+//   unsaved(fn): fn() tells whether a form holds input that a reload would lose
+//   state(): the server's state and how the page is doing; without an answer of the computer only what stays true
 // The bundle and every message are untrusted text: they reach the page through textContent only.
 (() => {
   'use strict';
 
-  const POLL_FAST_MS = 3000, POLL_SLOW_MS = 60000, TIMEOUT_MS = 20000;
+  const POLL_FAST_MS = 3000, POLL_SLOW_MS = 60000;
+  const TIMEOUT_MS = 10000, BUNDLE_TIMEOUT_MS = 20000;
+  const FRONT_TIMEOUT_MS = 3000; // the first question after the page opens: then it says it is offline
+  const LATE_MS = 60000; // after opening, ask again soon: a phone can take seconds to reach the computer
+  const SYNC_MS = 500, OPEN_MS = 1500; // the longest a press waits for the sync tag, and the first draw for the copies
   const BUSY_MS = 10000; // keep polling fast this long after a job was seen: `running` is null between two steps
   const REFRESH_AGE_S = 900;
-  const MAX_BATCH = 50; // presses in one POST
   const PARAMS_KEY = 'pace.params';
   // The section that shows an applied request.
   const SECTION = { 'effort.set': 'activity_effort', 'shoe.set': 'shoe_activities', 'weight.add': 'weight' };
@@ -25,188 +30,225 @@
 
   const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
   const objects = (v) => (Array.isArray(v) ? v.filter(isObject) : []);
+  const sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
   const time = (v) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isNaN(t) ? null : t; };
 
   let server = null;      // the last good /api/state
-  let reachable = true;   // whether the last poll got one
+  let reachable = null;   // whether the last poll got one; null before the first, with `server` perhaps an old copy
   let sections = null;    // dataset id -> {entry, meta} of the last good bundle
   let layout = null;
   let loadedTag = null;   // the state's `bundle` that `sections` belongs to
   let note = null;        // why the last poll failed
   let bundleNote = null;  // why the newest bundle is not on the page
-  const sendNotes = { settings: null, requests: null }; // why they stay on this phone
+  const sendNotes = { settings: null, request: null }; // why they stay on this phone
   let refreshNote = null; // why the refresh button did nothing
-  let settingsRefused = null;
+  let discardNote = null; // why a change could not be discarded
 
   // --- the server's answers -------------------------------------------------------------------
 
-  // {status, text, doc}: status 0 when there was no usable answer, doc undefined when it is not JSON.
-  async function call(path, body) {
-    try {
-      const post = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-      const res = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(TIMEOUT_MS), ...(body === undefined ? {} : post) });
-      const text = await res.text();
-      let doc;
-      try { doc = JSON.parse(text); } catch { /* an error is plain text */ }
-      return { status: res.status, text: text.trim().slice(0, 300), doc };
-    } catch {
-      return { status: 0, text: '' };
-    }
-  }
-
-  function why(answer) {
-    if (!answer.status) return 'The computer does not answer.';
-    if (answer.status === 200) return 'The computer sent an answer this page cannot read.';
-    return `The computer answered ${answer.status}${answer.text ? ': ' + answer.text.replace(/\.$/, '') : ''}.`;
-  }
-
   let posts = 0; // answered POSTs: a state asked for before one is out of date
+  let answeredAt = 0, quick = false;
+  let savedState = null; // the text of the copy
 
+  const tidy = (doc) => ({ ...doc, settings: isObject(doc.settings) ? doc.settings : {}, waiting: objects(doc.waiting),
+                           outcomes: objects(doc.outcomes), errors: objects(doc.errors) });
+
+  // Whether the computer answered at all.
   async function loadState() {
-    const before = posts;
-    const answer = await call('/api/state');
+    const before = posts, settled = [...limbo].filter(([, l]) => l.ready).map(([id]) => id);
+    const answer = await outbox.call('/api/state', undefined, quick ? FRONT_TIMEOUT_MS : TIMEOUT_MS);
+    quick = false;
     const doc = answer.status === 200 && isObject(answer.doc) ? answer.doc : null;
+    if (doc && posts !== before) { again = true; return true; }
     reachable = doc !== null;
-    note = doc ? null : why(answer);
-    if (!doc) return;
-    if (posts !== before) { again = true; return; }
-    server = { ...doc, settings: isObject(doc.settings) ? doc.settings : {}, waiting: objects(doc.waiting),
-               outcomes: objects(doc.outcomes), errors: objects(doc.errors) };
+    note = doc ? null : outbox.why(answer);
+    if (!doc) return answer.status > 0;
+    answeredAt = Date.now();
+    server = tidy(doc);
+    settled.forEach((id) => limbo.delete(id));
     if (server.running) { refreshNote = null; busyUntil = Date.now() + BUSY_MS; asked = false; }
+    if (answer.body !== savedState) { savedState = answer.body; outbox.keepCopy('/api/state', answer.body); }
+    return true;
+  }
+
+  function openBundle(doc, tag) {
+    sections = new Map();
+    for (const [id, s] of Object.entries(isObject(doc.datasets) ? doc.datasets : {})) {
+      if (isObject(s) && Array.isArray(s.rows)) {
+        sections.set(id, { entry: { status: 'ok', data: objects(s.rows) }, meta: isObject(s.meta) ? s.meta : {} });
+      }
+    }
+    layout = Array.isArray(doc.layout) ? doc.layout : null;
+    loadedTag = tag;
   }
 
   async function loadBundle() {
     const tag = server && server.bundle;
     if (tag && tag === loadedTag) bundleNote = null;
     if (!tag || tag === loadedTag) return;
-    const answer = await call('/api/bundle');
-    if (answer.status !== 200 || !isObject(answer.doc)) { bundleNote = 'New data not loaded. ' + why(answer); return; }
-    sections = new Map();
-    for (const [id, s] of Object.entries(isObject(answer.doc.datasets) ? answer.doc.datasets : {})) {
-      if (isObject(s) && Array.isArray(s.rows)) {
-        sections.set(id, { entry: { status: 'ok', data: objects(s.rows) }, meta: isObject(s.meta) ? s.meta : {} });
-      }
-    }
-    layout = Array.isArray(answer.doc.layout) ? answer.doc.layout : null;
-    loadedTag = tag;
+    const answer = await outbox.call('/api/bundle', undefined, BUNDLE_TIMEOUT_MS);
+    if (answer.status !== 200 || !isObject(answer.doc)) { bundleNote = 'New data not loaded. ' + outbox.why(answer); return; }
+    openBundle(answer.doc, tag);
     bundleNote = null;
+    outbox.keepCopy('/api/bundle', answer.body, tag);
+  }
+
+  // The last answers, drawn before the computer is asked. They may come from another version of this page.
+  async function openCopies() {
+    const [state, bundle] = await Promise.all([outbox.copy('/api/state'), outbox.copy('/api/bundle'), readHeld()]);
+    if (state && isObject(state.doc) && !server) server = tidy(state.doc);
+    if (bundle && isObject(bundle.doc) && !sections) openBundle(bundle.doc, bundle.tag);
+    changed();
+    if (held.length) askSync(); // Chrome may have given up on them
   }
 
   // --- what waits on this phone ---------------------------------------------------------------
 
-  // Presses and settings changes without a result yet, oldest first. This is the only place that holds them.
-  const outbox = {
-    requests: [], settings: [],
-    add(kind, rows) { this[kind].push(...rows); },
-    drop(kind, ids) { this[kind] = this[kind].filter((r) => !ids.has(r.id)); },
-  };
+  let held = [];             // the outbox's rows as of the last read
+  let reads = 0, lastRead = 0, outOfDate = 0; // reads begun, the last one used, and up to which one an answer came since
+  // id -> {row, discarded, ready}: rows that left the outbox without an answer to this page, sent by the worker or
+  // another page, or discarded while being sent. Only a state asked for once they are `ready` tells what became of them.
+  const limbo = new Map();
+  const answered = new Map(); // id -> result, for the promises of send and saveSettings
+  const discarded = new Set();
 
-  // The one rule for what leaves the phone: id -> its result. Whatever is not in it is sent again, so an answer
-  // that is lost or unexpected never loses a press.
-  function results(kind, batch, answer) {
-    const done = new Map(), ids = new Set(batch.map((r) => r.id));
-    if (kind === 'requests' && answer.status === 200 && isObject(answer.doc)) {
-      for (const r of objects(answer.doc.results)) {
-        if (ids.has(r.id) && ['waiting', 'applied', 'refused'].includes(r.status)) done.set(r.id, { status: r.status, reason: r.reason });
-      }
-    }
-    if (kind === 'settings' && answer.status === 200 && isObject(answer.doc)) done.set(batch[0].id, { status: 'applied' });
-    if (kind === 'settings' && answer.status === 400) done.set(batch[0].id, { status: 'refused', reason: answer.text });
-    return done;
+  async function readHeld() {
+    let n, rows;
+    do { n = ++reads; rows = await outbox.all(); } while (n <= outOfDate);
+    if (n < lastRead) return;
+    lastRead = n;
+    const ids = new Set(rows.map((r) => r.id));
+    const left = held.filter((r) => !ids.has(r.id) && !answered.has(r.id) && !discarded.has(r.id));
+    left.forEach((row) => limbo.set(row.id, { row, ready: true }));
+    held = rows;
+    if (left.length) tick();
   }
 
   // Shows a result at once; the next state from the server replaces it.
-  function record(kind, batch, done, answer) {
+  function record(kind, rows, done, answer) {
+    if (!server) return;
     if (kind === 'settings') {
-      if (isObject(answer.doc) && isObject(answer.doc.settings) && server) server.settings = answer.doc.settings;
-      const res = done.get(batch[0].id);
-      if (res.status === 'refused') settingsRefused = res.reason || 'no reason given';
+      if (!isObject(answer.doc) || !isObject(answer.doc.settings)) return;
+      server.settings = answer.doc.settings;
+      // they go in order, so this answer has every earlier change in it, also those the worker sent
+      held = held.filter((r) => r.kind !== 'settings' || r.seq > rows[0].seq);
+      limbo.forEach((l, id) => { if (l.row.kind === 'settings' && !l.discarded) limbo.delete(id); });
       return;
     }
-    if (!server) return;
-    for (const r of batch) {
-      const res = done.get(r.id);
+    for (const { id, body } of rows) {
+      const res = done.get(id);
       if (!res) continue;
-      if (res.status === 'waiting') server.waiting = [...server.waiting.filter((w) => w.id !== r.id), r];
-      else server.outcomes = [...server.outcomes.filter((o) => o.id !== r.id), { ...r, ...res, time: new Date().toISOString() }];
+      if (res.status === 'waiting') server.waiting = [...server.waiting.filter((w) => w.id !== id), body];
+      else server.outcomes = [...server.outcomes.filter((o) => o.id !== id), { ...body, ...res, time: new Date().toISOString() }];
     }
   }
 
-  const PATHS = { settings: '/api/settings', requests: '/api/requests' };
-  const answered = new Map(); // id -> result, for the promises of send and saveSettings
-  const sending = { settings: null, requests: null };
-
-  async function sendAll(kind) {
-    while (outbox[kind].length) {
-      const batch = outbox[kind].slice(0, kind === 'settings' ? 1 : MAX_BATCH);
-      const answer = await call(PATHS[kind], kind === 'settings' ? batch[0] : batch);
-      const done = results(kind, batch, answer);
-      posts += 1;
-      if (done.size) {
-        record(kind, batch, done, answer);
-        outbox.drop(kind, new Set(done.keys()));
-        done.forEach((res, id) => answered.set(id, res));
-        busyUntil = Date.now() + BUSY_MS;
-      }
-      sendNotes[kind] = done.size === batch.length ? null : why(answer);
-      changed();
-      if (sendNotes[kind]) return; // the next poll tries again
+  outbox.onAnswer((kind, rows, done, answer) => {
+    posts += 1;
+    outOfDate = reads;
+    if (done.size) {
+      record(kind, rows, done, answer);
+      held = held.filter((r) => !done.has(r.id));
+      done.forEach((res, id) => answered.set(id, res));
+      busyUntil = Date.now() + BUSY_MS;
     }
-  }
-
-  // Sends everything of one kind that waits, one POST at a time. The kinds do not wait for each other: settings
-  // that cannot be saved must not hold back presses.
-  function flush(kind) {
-    sending[kind] ??= sendAll(kind).finally(() => { sending[kind] = null; });
-    return sending[kind];
-  }
-
-  async function sendRows(kind, rows) {
-    outbox.add(kind, rows);
+    sendNotes[kind] = done.size === rows.length ? null : outbox.why(answer);
     changed();
-    await flush(kind);
-    const mine = rows.map((r) => ({ id: r.id, status: 'phone', reason: null, ...answered.get(r.id) }));
-    rows.forEach((r) => answered.delete(r.id));
+  });
+  outbox.onChange(async () => { await readHeld(); changed(); });
+
+  async function flush() {
+    await outbox.flush(TIMEOUT_MS);
+    await readHeld();
+    changed();
+  }
+
+  // What became of a change after a flush. The worker may have sent it: then this page got no answer.
+  function fate(id, kind) {
+    if (held.some((r) => r.id === id)) return { status: 'phone' };
+    if (answered.has(id)) return answered.get(id);
+    if (discarded.has(id)) return { status: 'discarded' };
+    const refused = outbox.refused();
+    if (kind === 'settings') return refused && refused.id === id ? { status: 'refused', reason: refused.reason } : { status: 'applied' };
+    return { status: 'waiting' };
+  }
+
+  let adding = 0, persisted = false;
+
+  async function sendRows(kind, bodies) {
+    adding += 1;
+    if (!persisted) {
+      persisted = true;
+      try { navigator.storage.persist().catch(() => {}); } catch { /* the browser decides alone what it keeps */ }
+    }
+    const ids = await Promise.all(bodies.map((body) => outbox.add(kind, body)));
+    await readHeld();
+    adding -= 1;
+    ids.forEach((id, i) => { // sent by the worker before this page could read it
+      if (fate(id).status === 'waiting') limbo.set(id, { row: { id, kind, kept: true, body: { ...bodies[i], id, at: new Date().toISOString() } }, ready: true });
+    });
+    changed();
+    await askSync(); // before sending: the phone may be locked right now
+    await flush();
+    const mine = ids.map((id) => ({ id, reason: null, ...fate(id, kind) }));
+    ids.forEach((id) => answered.delete(id));
     tick();
     return mine;
   }
 
-  const stamped = (doc) => ({ ...doc, id: crypto.randomUUID(), at: new Date().toISOString() });
+  async function discard(id) {
+    const row = held.find((r) => r.id === id);
+    if (!row) return;
+    discardNote = null;
+    discarded.add(id);
+    try {
+      if (await outbox.discard(id)) { // the computer may have it: say so until it is known
+        const entry = { row, discarded: true, ready: false };
+        limbo.set(id, entry);
+        outbox.idle(row.kind, TIMEOUT_MS).then(() => { entry.ready = true; tick(); });
+      }
+    } catch {
+      discarded.delete(id);
+      discardNote = 'The change was not discarded: this browser did not let the page remove it. Try again.';
+    }
+    await readHeld();
+    changed();
+    tick();
+  }
 
   // --- polling --------------------------------------------------------------------------------
 
   let timer = 0, ticking = false, again = false, busyUntil = 0, asked = false;
+  let frontAt = 0; // when the page opened or came back
 
   // While the computer does not answer, nobody knows; the last state must not keep the refresh button waiting.
   const jobRuns = () => reachable && (!!(server && server.running) || (asked && Date.now() < busyUntil));
-  const waits = () => outbox.requests.length + outbox.settings.length + (server ? server.waiting.length : 0) > 0;
+  const waits = () => held.some((r) => r.kind) || limbo.size > 0 || (server !== null && server.waiting.length > 0);
+  const late = () => !reachable && Date.now() - frontAt < LATE_MS;
 
   async function tick() {
     if (ticking) { again = true; return; }
     ticking = true;
     clearTimeout(timer);
     try {
+      await opened;
       do {
         again = false;
-        await loadState();
+        const answers = await loadState();
         changed();
-        if (reachable) {
-          await Promise.all([flush('settings'), flush('requests')]);
-          await loadBundle();
-          changed();
-        }
+        if (answers) await Promise.all([flush(), reachable && loadBundle().then(changed)]);
       } while (again);
     } finally {
       ticking = false;
       clearTimeout(timer);
       if (document.visibilityState === 'visible') {
-        timer = setTimeout(tick, waits() || jobRuns() || Date.now() < busyUntil ? POLL_FAST_MS : POLL_SLOW_MS);
+        timer = setTimeout(tick, waits() || jobRuns() || late() || Date.now() < busyUntil ? POLL_FAST_MS : POLL_SLOW_MS);
       }
     }
   }
 
   async function askRefresh(body) {
-    const answer = await call('/api/refresh', body);
+    const answer = await outbox.call('/api/refresh', body, TIMEOUT_MS);
     if (answer.status === 200 && isObject(answer.doc) && answer.doc.started) {
       asked = true;
       busyUntil = Date.now() + BUSY_MS;
@@ -217,9 +259,41 @@
   }
 
   function cameToFront() {
-    if (document.visibilityState !== 'visible') { clearTimeout(timer); return; }
+    if (document.visibilityState !== 'visible') { clearTimeout(timer); moveOn(); return; }
+    frontAt = Date.now();
+    quick = true;
+    if (frontAt - answeredAt > 2 * POLL_SLOW_MS) reachable = null; // what it said before may be over
+    if (registration) registration.update().catch(() => {}); // an installed page can stay open for weeks
+    changed();
     askRefresh({ if_older_than_s: REFRESH_AGE_S });
     tick();
+  }
+
+  // --- the service worker ---------------------------------------------------------------------
+
+  let registration = null; // once it has an active worker
+  let outdated = false, reloading = false;
+  const unsaved = [];
+
+  // Asks for a send in the background, for when this page is closed or frozen before its own send is through.
+  async function askSync() {
+    if (!registration || !registration.sync) return;
+    await Promise.race([registration.sync.register('outbox').catch(() => {}), sleep(SYNC_MS)]);
+  }
+
+  // Loads the new version of the page, once, and not under the athlete's hands.
+  function moveOn() {
+    if (!outdated || reloading || adding || held.some((r) => !r.kept)) return;
+    if (document.visibilityState === 'visible' && unsaved.some((fn) => fn())) return;
+    reloading = true;
+    location.reload();
+  }
+
+  if (navigator.serviceWorker) {
+    navigator.serviceWorker.addEventListener('message', (ev) => { if (ev.data === 'new version') { outdated = true; moveOn(); } });
+    navigator.serviceWorker.ready.then((reg) => { registration = reg; if (held.length) askSync(); });
+    // without it the page still works, but only while the computer answers
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
 
   // --- datasets -------------------------------------------------------------------------------
@@ -250,30 +324,41 @@
   const byTime = (a, b) => (time(a.at) ?? 0) - (time(b.at) ?? 0);
   const withParams = (r, more) => ({ id: r.id, op: r.op, at: r.at, params: isObject(r.params) ? r.params : {}, ...more });
 
+  // What waits on this phone, and what the worker sent since the last state.
+  const mine = (kind) => [...[...limbo.values()].filter((l) => !l.discarded).map((l) => l.row), ...held].filter((r) => r.kind === kind);
+
+  // A list of the server's state. An old one does not know what became of a change that is still here.
+  function theirs(list) {
+    const rows = server ? server[list] : [];
+    if (reachable) return rows;
+    const ids = new Set(mine('request').map((r) => r.id));
+    return rows.filter((r) => !ids.has(r.id));
+  }
+
+  // `old`: known from an earlier answer only.
   function pendingRows() {
-    const outcomes = server ? server.outcomes : [], waiting = server ? server.waiting : [];
+    const outcomes = theirs('outcomes'), waiting = theirs('waiting'), old = reachable ? {} : { old: true };
     const known = new Set([...outcomes, ...waiting].map((r) => r.id));
     return [
-      ...outcomes.filter((r) => r.status === 'applied' && !inBundle(withParams(r, { time: r.time }))).map((r) => withParams(r, { state: 'applied' })),
-      ...waiting.map((r) => withParams(r, { state: 'computer' })),
-      ...outbox.requests.filter((r) => !known.has(r.id)).map((r) => withParams(r, { state: 'phone' })),
+      ...outcomes.filter((r) => r.status === 'applied' && !inBundle(withParams(r, { time: r.time }))).map((r) => withParams(r, { state: 'applied', ...old })),
+      ...waiting.map((r) => withParams(r, { state: 'computer', ...old })),
+      ...mine('request').filter((r) => !known.has(r.id)).map((r) => withParams(r.body, { state: r.kept ? 'phone' : 'memory' })),
     ].sort(byTime);
   }
 
   // Refused presses, without those the athlete has since replaced by another one for the same thing.
   function refusedRows() {
-    const outcomes = server ? server.outcomes : [];
     // a new feel does not replace a refused RPE, nor a weigh-in one of another day
     const replaces = (a, b) => a.op === b.op && (a.op === 'weight.add' ? a.params.date === b.params.date
       : (String(a.params.activity_id) === String(b.params.activity_id) && Object.keys(b.params).every((k) => k in a.params)));
-    const all = [...outcomes, ...(server ? server.waiting : []), ...outbox.requests].map((r) => withParams(r, { status: r.status, reason: r.reason, time: r.time }));
+    const all = [...theirs('outcomes'), ...theirs('waiting'), ...mine('request').map((r) => r.body)].map((r) => withParams(r, { status: r.status, reason: r.reason, time: r.time }));
     return all.filter((r) => r.status === 'refused' && !all.some((o) => o.id !== r.id && replaces(o, r) && byTime(r, o) < 0)).sort(byTime);
   }
 
   const BUILT_IN = {
     settings_current: () => (server ? { status: 'ok', data: [server.settings] } : LOADING),
     settings_pending: () => {
-      const { id, at, ...change } = Object.assign({}, ...outbox.settings);
+      const { id, at, ...change } = Object.assign({}, ...mine('settings').map((r) => r.body));
       return { status: 'ok', data: Object.keys(change).length ? [change] : [] };
     },
     requests_pending: () => ({ status: 'ok', data: pendingRows() }),
@@ -300,7 +385,7 @@
 
   function bundled(id) {
     if (sections) return sections.has(id) ? sections.get(id).entry : MISSING;
-    return server && !server.bundle ? MISSING : LOADING;
+    return (server && !server.bundle) || reachable === false ? MISSING : LOADING;
   }
 
   let reading = null; // the ids the running drawing reads
@@ -357,6 +442,7 @@
     for (const [name, spec] of draws) {
       if (all || !spec.reads || spec.reads.some(([id, entry]) => data(id) !== entry)) run(name);
     }
+    moveOn();
   }
 
   function changed() {
@@ -391,26 +477,30 @@
     },
     colors: [1, 2, 3, 4].map((n) => `var(--cds-series-${n})`),
     // [{op, params}] -> [{id, status, reason}], status `phone` for one that could not be sent yet; never rejects
-    send: (requests) => sendRows('requests', requests.map(({ op, params: p }) => stamped({ op, params: p }))),
+    send: (requests) => sendRows('request', requests.map(({ op, params: p }) => ({ op, params: p }))),
     // {weight_days?, gear?, units?} -> {id, status, reason}
-    saveSettings(change) {
-      settingsRefused = null;
-      return sendRows('settings', [stamped(change)]).then((rows) => rows[0]);
-    },
+    saveSettings: (change) => sendRows('settings', [change]).then((rows) => rows[0]),
+    discard,
+    unsaved: (fn) => unsaved.push(fn),
     async refresh() {
       const answer = await askRefresh({});
-      refreshNote = answer.status === 200 ? null : 'Not refreshed. ' + why(answer);
+      refreshNote = answer.status === 200 ? null : 'Not refreshed. ' + outbox.why(answer);
       changed();
     },
     state: () => ({
-      ...(server || {}), reachable, note: note || refreshNote, bundle_note: bundleNote,
-      send_notes: Object.fromEntries(Object.entries(sendNotes).map(([kind, text]) => [kind, outbox[kind].length ? text : null])),
-      settings_refused: settingsRefused, refreshing: jobRuns(), layout,
+      ...(reachable ? server || {} : {}), reachable, note: note || refreshNote, bundle_note: bundleNote, discard_note: discardNote,
+      send_notes: Object.fromEntries(Object.entries(sendNotes).map(([kind, text]) => [kind, held.some((r) => r.kind === kind) ? text : null])),
+      // {id, kind, body, kept, discarded}; those the computer has by now are among the requests
+      held: [...held, ...[...limbo.values()].filter((l) => l.discarded).map((l) => ({ ...l.row, discarded: true }))]
+        .filter((r) => !reachable || ![...server.waiting, ...server.outcomes].some((o) => o.id === r.id)),
+      settings_refused: outbox.refused(), refreshing: !!jobRuns(), layout,
       sections: sections && Object.fromEntries([...sections].map(([id, s]) => [id, { ...s.meta, empty: !s.entry.data.length }])),
     }),
   };
 
+  const opened = Promise.race([openCopies(), sleep(OPEN_MS)]);
   document.addEventListener('visibilitychange', cameToFront);
+  document.addEventListener('change', () => moveOn()); // a form may be empty again
   window.addEventListener('online', () => tick());
   document.addEventListener('DOMContentLoaded', cameToFront);
 })();
