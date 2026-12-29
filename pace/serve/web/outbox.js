@@ -2,8 +2,9 @@
 // dash.js) and the service worker (importScripts). `self.outbox`:
 //   add(kind, body) -> id: keeps a press (`request`: {op, params}) or a settings change (`settings`) with an id and
 //     its time; resolves once it is on the disk, or known to be in the memory of this page only
-//   all() -> [{id, seq, kind, body, kept}], oldest first, in the order of `seq`; `kept` is false for one that is lost when the page closes, `kind`
-//     is null for one this version cannot send
+//   all() -> {rows, sure}: rows [{id, seq, kind, body, kept}], oldest first, in the order of `seq`. `kept` is false for
+//     one that is lost when the page closes, `kind` is null for one this version cannot send. `sure` is false when the
+//     disk could not be read: the rows are then the last known ones, and one that is missing may still be there
 //   discard(id) -> whether it was perhaps being sent at that moment; rejects when it could not be removed
 //   flush(timeoutMs) -> true when nothing is left to send; never rejects
 //   idle(kind, timeoutMs): resolves when no send of that kind runs any more
@@ -110,7 +111,7 @@
 
   let memory = [];        // {kind, body, seq, failed}: not on the disk; `failed` once that is known
   let added = 2 ** 50;    // `seq` in memory: after everything on the disk, since a write takes all of the memory along
-  let stored = [];        // the rows of the last good read
+  let stored = [];        // the rows of the last good read, and those written since
   let refusedNow = null, refusedHere = null; // of the last read; one that could not be stored
   let writing = Promise.resolve(); // the changes, one after the other
   const gone = new Set(); // ids that are done, should removing them from the disk have failed
@@ -129,10 +130,11 @@
     const rows = memory;
     if (!rows.length) return;
     try {
-      await transact('readwrite', (tx) => {
-        rows.forEach(({ kind, body }) => tx.objectStore(ITEMS).add({ kind, body }));
+      const keys = await transact('readwrite', (tx) => {
         if (rows.some((r) => r.kind === 'settings')) tx.objectStore(FACTS).delete('refused');
+        return rows.map(({ kind, body }) => tx.objectStore(ITEMS).add({ kind, body }));
       });
+      stored = [...stored, ...rows.map(({ kind, body }, i) => shape({ seq: keys[i].result, kind, body }))];
       memory = memory.filter((r) => !rows.includes(r));
       tell();
     } catch {
@@ -156,7 +158,7 @@
     return { id: known ? row.body.id : 'seq:' + row.seq, seq: row.seq, kind: known ? row.kind : null, body: isObject(row.body) ? row.body : {}, kept: true };
   }
 
-  // {rows, broken}: `broken` when the disk could not be read, and the rows are those of the last good read.
+  // {rows, broken}: `broken` when the disk could not be read, and the rows are the last known ones.
   async function read() {
     let broken = false;
     try {
@@ -289,7 +291,7 @@
 
   self.outbox = {
     add, discard, flush, call, why, keepCopy, copy,
-    all: async () => (await read()).rows,
+    all: async () => { const { rows, broken } = await read(); return { rows, sure: !broken }; },
     refused: () => refusedNow || refusedHere,
     idle: async (kind, timeoutMs) => { await last[kind]; await locked(kind, timeoutMs, () => {}); },
     onAnswer: (fn) => answerFns.push(fn),

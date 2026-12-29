@@ -153,10 +153,14 @@ def _bundle(match: str, encodings: str) -> Answer:
     return Answer(200, body, JSON, headers)
 
 
-def _file(name: str) -> bytes:
+def _file(name: str) -> Answer:
     body = (WEB_DIR / name).read_bytes()
     if name != "sw.js":
-        return body
+        return Answer(200, body, WEB_FILES[name])
+    if {p.name for p in WEB_DIR.iterdir()} != WEB_FILES.keys():
+        # Updated under a running server: a phone would take a page with a part missing. Without a new worker it
+        # keeps the complete version it has.
+        return _text(503, "The page's files have changed: restart pace serve.")
     # The service worker names its version and what it keeps. Worked out now: a changed file must reach the phone
     # without a restart, and the browser takes a new worker only when these bytes change.
     version = hashlib.sha256()
@@ -164,7 +168,8 @@ def _file(name: str) -> bytes:
         content = (WEB_DIR / other).read_bytes()
         version.update(f"{other} {len(content)}\n".encode() + content)
     files = " ".join(sorted(WEB_FILES.keys() - {"sw.js"}))
-    return body.replace(b"__VERSION__", version.hexdigest()[:16].encode()).replace(b"__FILES__", files.encode())
+    body = body.replace(b"__VERSION__", version.hexdigest()[:16].encode()).replace(b"__FILES__", files.encode())
+    return Answer(200, body, WEB_FILES[name])
 
 
 # --- what the page sends --------------------------------------------------------------------
@@ -254,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
                 return _state(self.server.worker)
             if path == "/api/bundle":
                 return _bundle(self.headers.get("If-None-Match", ""), self.headers.get("Accept-Encoding", ""))
-            return Answer(200, _file(name), WEB_FILES[name])
+            return _file(name)
         except Exception:  # noqa: BLE001 -- the client gets an answer, the log the reason
             _log(traceback.format_exc())
             return _text(500, "Unexpected error; see the log of pace serve.")

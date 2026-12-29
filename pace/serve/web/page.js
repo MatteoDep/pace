@@ -243,7 +243,7 @@ const waitsWhere = (kind) => (dash.state().held.some((r) => r.kind === kind && !
 dash.draw('settings-status', (el) => {
   const row = window.TL.pendingRow(), last = dash.state().settings_refused;
   const refused = last && Date.now() - Date.parse(last.time) < REFUSED_DAYS * 86400e3 ? last.reason : '';
-  el.textContent = Object.keys(row).length ? (waitsWhere('settings') || 'Waiting on this phone') + ': ' + describeSettings(row) : (refused ? `Not saved: settings (${refused})` : (settingsSaved ? 'Saved.' : 'No changes waiting.'));
+  el.textContent = Object.keys(row).length ? (waitsWhere('settings') || 'Waiting on this phone') + ': ' + describeSettings(row) : (refused ? `Not saved: settings (${refused})` : (settingsSaved ? 'Saved.' : (dash.state().held_sure ? 'No changes waiting.' : 'This page cannot tell what waits on this phone.')));
 });
 function METRIC_LABEL(m) { return m === 'km' ? 'distance' : (m === 'hours' ? 'time' : 'climb'); }
 // Formatting shared by the calcs and drawings below.
@@ -511,8 +511,8 @@ const showEl = (sel, on) => document.querySelectorAll(sel).forEach((e) => { e.hi
 
 // Weigh-in form.
 dash.unsaved(() => {
-  const v = document.querySelector('#weigh-value'), dt = document.querySelector('#weigh-date');
-  return !!v.value || v.validity.badInput || dt.value !== weighDay;
+  const v = document.querySelector('#weigh-value'); // a date alone is nothing to send
+  return !!v.value || v.validity.badInput;
 });
 const ymd = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 let weighDay = ymd(new Date()); // the date filled in, renewed on a page left open past midnight
@@ -566,7 +566,7 @@ document.querySelectorAll('#weigh-form').forEach((form) => form.addEventListener
 // Activities carousel. Choices not yet sent are kept per activity, so a redraw keeps them. A card whose content
 // is the same keeps its element: replacing it would close a list that is open on the phone.
 const drafts = {};
-dash.unsaved(() => Object.values(drafts).some((d) => Object.keys(d).length));
+dash.unsaved(() => Object.values(drafts).some((d) => Object.values(d).some(Boolean))); // an empty choice cannot be sent
 let cards = new Map(); // activity id -> {content, node}
 dash.onData(() => {
   const C = dash.data('carousel');
@@ -578,6 +578,8 @@ dash.draw('carousel', (el) => {
   const C = dash.data('carousel'), S = dash.data('shoes');
   if (C.status === 'error') return failBox(el);
   const tpl = document.querySelector('#act-tpl');
+  const listed = new Set(C.status === 'ok' ? C.data.map((a) => a.id) : []);
+  if (C.status !== 'loading') Object.keys(drafts).filter((id) => !listed.has(id)).forEach((id) => { delete drafts[id]; });
   if (C.status !== 'ok' || !tpl) { el.textContent = '-'; return; }
   const focus = el.contains(document.activeElement) ? [document.activeElement.closest('.tl-act')?.id, document.activeElement.dataset.c] : null;
   const active = S.status === 'ok' ? S.data.filter((s) => s.type === 'Shoes' && s.status === 'active') : [];
@@ -614,7 +616,8 @@ dash.draw('carousel', (el) => {
       if (r.op === 'effort.set' && r.params.rpe != null) cur.rpe = String(r.params.rpe);
       if (r.op === 'effort.set' && r.params.feel) cur.feel = r.params.feel;
     });
-    const dr = drafts[a.id] || {};
+    // what the card holds by now is no longer a choice to send
+    const dr = drafts[a.id] = Object.fromEntries(Object.entries(drafts[a.id] || {}).filter(([k, v]) => v !== cur[k]));
     if (shoeSel) { shoeSel.value = dr.shoe ?? cur.shoe; if (shoeSel.value !== (dr.shoe ?? cur.shoe)) shoeSel.value = ''; }
     if (rpeSel) rpeSel.value = dr.rpe ?? cur.rpe;
     if (feelSel) feelSel.value = dr.feel ?? cur.feel;
@@ -803,10 +806,10 @@ document.querySelector('#refresh-button').addEventListener('click', () => dash.r
 dash.onData(() => {
   const s = dash.state(), at = oldest(Object.values(s.sections || {}));
   const el = document.querySelector('#as-of'), button = document.querySelector('#refresh-button');
-  const offline = s.reachable === false;
+  const failed = s.reachable === false, lead = s.offline ? 'Offline' : 'No new data'; // an error is an answer too
   const when = at && (at.toDateString() === new Date().toDateString() ? clock(at) : dayAndTime(at));
-  el.hidden = !at && !offline;
-  if (offline) el.textContent = at ? `Offline, data as of ${when}` : 'Offline';
+  el.hidden = !at && !failed;
+  if (failed) el.textContent = at ? `${lead}, data as of ${when}` : lead;
   else if (at) el.textContent = `Data as of ${when}` + (s.reachable === null ? ', asking the computer for newer' : '');
   button.disabled = s.refreshing;
   button.textContent = s.refreshing ? 'Refreshing...' : 'Refresh';

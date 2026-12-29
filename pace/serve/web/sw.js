@@ -21,6 +21,8 @@ self.addEventListener('install', (ev) => ev.waitUntil((async () => {
   await self.skipWaiting();
 })()));
 
+self.addEventListener('message', (ev) => { if (ev.data === 'take over') self.skipWaiting(); }); // see `nudge` in dash.js
+
 self.addEventListener('activate', (ev) => ev.waitUntil((async () => {
   const old = (await caches.keys()).filter((name) => name.startsWith(PAGES) && name !== CACHE);
   await Promise.all(old.map((name) => caches.delete(name)));

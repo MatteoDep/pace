@@ -57,14 +57,17 @@ def serve(port: int) -> None:
         def status(self) -> dict[str, Any]:
             return self.doc
 
-    faults: dict[str, Any] = {"next": [], "race": None}
+    faults: dict[str, Any] = {"next": [], "race": None, "broken": None}
     posts: list[list[str]] = []
 
     class Handler(http.Handler):
         """Goes wrong on request: `busy` answers 503 without saving, `drop` saves and cuts the connection, `slow`
-        takes 2 s, and "race" makes up to 0.3 s of delay and one failure in three at random."""
+        takes 2 s; "broken" is a path that answers 500, and "race" makes up to 0.3 s of delay and one failure in three at random."""
 
         cut = False
+
+        def _read(self) -> Any:
+            return http._text(500, "broken") if self._path() == faults["broken"] else super()._read()
 
         def _post(self, action: Any, keep: bool) -> Any:
             fault = None
@@ -117,6 +120,8 @@ def serve(port: int) -> None:
             faults["next"] = value
         elif name == "race":
             faults["race"] = None if value is None else random.Random(value)
+        elif name == "broken":
+            faults["broken"] = value
         elif name == "posts":
             out = posts
         elif name == "settings":
@@ -996,19 +1001,135 @@ async def check_dropped(c: Check) -> None:
     await saved(c, 1, "the press sent twice")
 
 
-async def check_together(c: Check) -> None:
-    """Page and worker send the same press at the same time, with their lock and without."""
+def together(locks: bool) -> Callable:
+    async def check(c: Check) -> None:
+        """Page and worker send the same press at the same time. With their lock the worker waits and finds nothing
+        left; when the page has none, both POSTs arrive and the server keeps one press."""
+        c.site.write(make_bundle())
+        page = await c.open()
+        await c.until(page, LOADED, "the page is drawn")
+        await c.installed(page)
+        await c.site.tell("faults", ["slow", "slow"])
+        if not locks:
+            await page.evaluate("Object.defineProperty(navigator, 'locks', {value: undefined}); 0")
+        await page.evaluate("dash.send([{op: 'effort.set', params: {activity_id: 1001, rpe: 8}}]); 0")
+        await sync_event(page.context, c.site.port)
+        await asyncio.sleep(2.5)
+        rows = await saved(c, 1, "one press from page and worker")
+        posts = await c.site.tell("posts")
+        same = [ids for ids in posts if rows and ids == [rows[0]["id"]]]
+        c.ok(len(same) == 1 if locks else len(same) >= 2, f"POSTs of the press: {posts}")
+        await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    return check
+
+
+async def check_failed_read(c: Check) -> None:
+    """The page can write to IndexedDB but not read it: what it just stored is still listed and sent."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open(scripts=("""const getAll = IDBObjectStore.prototype.getAll;
+        IDBObjectStore.prototype.getAll = function (...args) {
+            if (window.noReads) throw new DOMException('no', 'UnknownError');
+            return getAll.apply(this, args);
+        };""",))
+    await c.until(page, LOADED, "the page is drawn")
+    await c.site.tell("faults", ["busy"] * 200)
+    await page.evaluate("window.noReads = true; 0")
+    status = "[data-draw=settings-status]"
+    await page.click("#profile-button")
+    await page.select_option("#set-units", "imperial")
+    await page.click("#settings-form button")
+    await c.has(page, status, "Waiting on this phone: units: imperial")
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await c.has(page, "#waiting", "2 changes wait on this phone:")
+    await asyncio.sleep(1.5)  # a state of the computer comes in
+    c.ok("Waiting on this phone" in await page.inner_text(status), "a setting that was never sent looks saved")
+    await c.site.tell("faults", [])
+    await page.evaluate(FRONT)
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    await saved(c, 1, "the press")
+    await c.until(page, "!dash.state().held.length", "nothing is left")
+    c.ok((await c.site.tell("settings"))["units"] == "imperial", "the setting arrived")
+    text = await page.inner_text(status)
+    c.ok("Waiting" not in text and "No changes" not in text, f"the page claims to know what it cannot read: {text}")
+
+
+async def check_unsaved(c: Check) -> None:
+    """Only input that a reload would lose holds back a new version."""
     c.site.write(make_bundle())
     page = await c.open()
     await c.until(page, LOADED, "the page is drawn")
     await c.installed(page)
-    await c.site.tell("faults", ["slow", "slow"])
-    await page.evaluate("""Object.defineProperty(navigator, 'locks', {value: undefined});
-        dash.send([{op: 'effort.set', params: {activity_id: 1001, rpe: 8}}]); 0""")
-    await sync_event(page.context, c.site.port)
-    await asyncio.sleep(2.2)
-    await saved(c, 1, "one press from page and worker")
-    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    index = c.site.web / "index.html"
+    old = index.read_text(encoding="utf-8")
+    copies = "caches.keys().then((k) => k.filter((n) => n.startsWith('pace.page.')).join())"
+
+    async def version(name: str) -> None:
+        """A new version of the page is installed; whether the page moves to it is up to the caller."""
+        before = await page.evaluate(copies)
+        index.write_text(old.replace("Training Load</h1>", f"{name}</h1>"), encoding="utf-8")
+        await page.evaluate(FRONT)
+        end = time.monotonic() + WAIT_S
+        while time.monotonic() < end:
+            try:
+                now = await page.evaluate(copies)
+            except Exception:  # noqa: BLE001 -- it is reloading
+                now = before
+            if now != before and "," not in now:
+                return
+            await asyncio.sleep(0.05)
+        c.ok(False, f"never installed: {name}")
+
+    await page.fill("#weigh-date", iso(-1))
+    await page.select_option(f"{CARD} [data-c=rpe]", "")
+    await version("Nothing to lose")
+    await c.has(page, "h1", "Nothing to lose")
+    await c.until(page, LOADED, "drawn again")
+    await page.select_option(f"{CARD} [data-c=rpe]", "9")
+    await version("Same value")
+    await asyncio.sleep(0.7)
+    c.ok("Nothing to lose" in await page.inner_text("h1"), "a chosen RPE is lost")
+    c.site.write(make_bundle(rpe=9))
+    await page.evaluate(FRONT)
+    await c.has(page, "h1", "Same value")
+    await c.until(page, LOADED, "drawn again")
+    await page.select_option(f"#act-{RIDE} [data-c=rpe]", "3")
+    await version("Card gone")
+    await asyncio.sleep(0.7)
+    c.ok("Same value" in await page.inner_text("h1"), "a chosen RPE is lost")
+    bundle = make_bundle(rpe=9)
+    rows = bundle["datasets"]["activities"]["rows"]
+    bundle["datasets"]["activities"]["rows"] = [r for r in rows if r["id"] != RIDE]
+    c.site.write(bundle)
+    await page.evaluate(FRONT)
+    await c.has(page, "h1", "Card gone")
+
+
+async def check_error_answers(c: Check) -> None:
+    """A computer that answers with an error is not offline, and the data is still not current."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    status = 200
+
+    async def state(route: Any) -> None:
+        if status == 200:
+            await route.continue_()
+        else:
+            await route.fulfill(status=status, content_type="text/plain", body="no entry")
+
+    page = await c.open(routes={"/api/state": state})
+    await c.until(page, LOADED, "the page is drawn")
+    for status in (403, 502):
+        await page.evaluate(FRONT)
+        await c.has(page, "#as-of", "No new data, data as of ")
+        await c.has(page, "#messages", f"The computer answered {status}: no entry.")
+    status = 200
+    await page.evaluate(FRONT)
+    await c.until(page, "/^Data as of/.test(document.querySelector('#as-of').textContent)", "current again")
+    await c.site.stop()
+    await page.evaluate(FRONT)
+    await c.has(page, "#as-of", "Offline, data as of ")
 
 
 async def check_new_version(c: Check) -> None:
@@ -1039,20 +1160,22 @@ async def check_new_version(c: Check) -> None:
     await c.has(page, CARD, "Waiting on this phone: RPE 8")
     await asyncio.sleep(1)
     c.ok(len(loads) == 1, f"{len(loads)} reloads for one new version")
-    broken = c.site.web / "views.js"  # an install that fails leaves the old version at work
-    views = broken.read_bytes()
+    await c.site.tell("broken", "/views.js")  # an install that fails leaves the old version at work
     index.write_text(old.replace("Training Load</h1>", "Version three</h1>"), encoding="utf-8")
-    broken.unlink()
     await page.evaluate(FRONT)
     await asyncio.sleep(0.5)
     await page.reload()
     await c.has(page, "h1", "Version two")
-    broken.write_bytes(views)
+    await c.site.tell("broken", None)
     await page.fill("#weigh-value", "70.5")
     await page.evaluate(FRONT)
     await asyncio.sleep(1)
     c.ok("two" in await page.inner_text("h1"), "the new version took unsaved input away")
     await page.evaluate("Object.defineProperty(document, 'visibilityState', {value: 'hidden', configurable: true}); " + FRONT)
+    await asyncio.sleep(0.5)
+    c.ok("two" in await page.inner_text("h1") and await page.input_value("#weigh-value") == "70.5", "a hidden page loses its input")
+    await page.fill("#weigh-value", "")
+    await page.dispatch_event("#weigh-value", "change")
     await c.has(page, "h1", "Version three")
     await c.site.tell("faults", [])
     await saved(c, 1, "the press that waited through three versions")
@@ -1225,7 +1348,9 @@ CHECKS: dict[str, Callable] = {
     "settings": check_settings, "no data": check_no_data, "own ids": check_own_ids, "two weights": check_two_weights,
     "stuck settings": check_stuck_settings, "bundle fails": check_bundle_fails, "gone in a job": check_away_in_a_job,
     "stale empty": check_stale_empty, "polling": check_polling, "applied others": check_applied_others,
-    "offline": check_offline, "asleep": check_asleep, "background": check_background, "dropped": check_dropped, "together": check_together,
+    "offline": check_offline, "asleep": check_asleep, "background": check_background, "dropped": check_dropped,
+    "together": together(True), "together without locks": together(False), "failed read": check_failed_read, "unsaved": check_unsaved,
+    "error answers": check_error_answers,
     "new version": check_new_version, "discard": check_discard, "no storage": check_no_storage, "old rows": check_old_rows,
     "order": check_order, **{f"race {seed}": race(seed) for seed in (1, 2, 3)},
 }

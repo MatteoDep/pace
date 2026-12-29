@@ -247,6 +247,19 @@ def test_worker_script_changes_with_every_file(server, web_copy):
     assert len(seen) == 1 + len(web.WEB_FILES)
 
 
+def test_no_new_worker_while_files_and_code_differ(server, web_copy):
+    """New files under a running server: phones keep the version they have."""
+    good = ask(server, "GET", "/sw.js")[2]
+    (web_copy / "new.js").write_text("1")
+    status, head, body = ask(server, "GET", "/sw.js")
+    assert status == 503 and head["Cache-Control"] == "no-cache" and b"restart" in body
+    assert ask(server, "GET", "/")[0] == 200
+    (web_copy / "new.js").unlink()
+    assert ask(server, "GET", "/sw.js")[2] == good
+    (web_copy / "views.js").unlink()
+    assert ask(server, "GET", "/sw.js")[0] == 503
+
+
 def test_manifest_and_its_icons(server):
     status, head, body = ask(server, "GET", "/manifest.json")
     doc = json.loads(body)

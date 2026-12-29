@@ -21,6 +21,7 @@
   const FRONT_TIMEOUT_MS = 3000; // the first question after the page opens: then it says it is offline
   const LATE_MS = 60000; // after opening, ask again soon: a phone can take seconds to reach the computer
   const SYNC_MS = 500, OPEN_MS = 1500; // the longest a press waits for the sync tag, and the first draw for the copies
+  const NUDGE_MS = 1000; // for a new worker to take over by itself
   const BUSY_MS = 10000; // keep polling fast this long after a job was seen: `running` is null between two steps
   const REFRESH_AGE_S = 900;
   const PARAMS_KEY = 'pace.params';
@@ -38,6 +39,7 @@
   let sections = null;    // dataset id -> {entry, meta} of the last good bundle
   let layout = null;
   let loadedTag = null;   // the state's `bundle` that `sections` belongs to
+  let silent = false;     // whether it failed without any answer
   let note = null;        // why the last poll failed
   let bundleNote = null;  // why the newest bundle is not on the page
   const sendNotes = { settings: null, request: null }; // why they stay on this phone
@@ -61,6 +63,7 @@
     const doc = answer.status === 200 && isObject(answer.doc) ? answer.doc : null;
     if (doc && posts !== before) { again = true; return true; }
     reachable = doc !== null;
+    silent = answer.status === 0;
     note = doc ? null : outbox.why(answer);
     if (!doc) return answer.status > 0;
     answeredAt = Date.now();
@@ -105,6 +108,7 @@
   // --- what waits on this phone ---------------------------------------------------------------
 
   let held = [];             // the outbox's rows as of the last read
+  let sure = false;          // whether that read worked: if not, a row that is missing says nothing
   let reads = 0, lastRead = 0, outOfDate = 0; // reads begun, the last one used, and up to which one an answer came since
   // id -> {row, discarded, ready}: rows that left the outbox without an answer to this page, sent by the worker or
   // another page, or discarded while being sent. Only a state asked for once they are `ready` tells what became of them.
@@ -113,14 +117,16 @@
   const discarded = new Set();
 
   async function readHeld() {
-    let n, rows;
-    do { n = ++reads; rows = await outbox.all(); } while (n <= outOfDate);
+    let n, now;
+    do { n = ++reads; now = await outbox.all(); } while (n <= outOfDate);
     if (n < lastRead) return;
     lastRead = n;
-    const ids = new Set(rows.map((r) => r.id));
+    sure = now.sure;
+    const ids = new Set(now.rows.map((r) => r.id));
     const left = held.filter((r) => !ids.has(r.id) && !answered.has(r.id) && !discarded.has(r.id));
+    if (!sure) { held = [...left, ...now.rows]; return; }
     left.forEach((row) => limbo.set(row.id, { row, ready: true }));
-    held = rows;
+    held = now.rows;
     if (left.length) tick();
   }
 
@@ -168,6 +174,7 @@
     if (held.some((r) => r.id === id)) return { status: 'phone' };
     if (answered.has(id)) return answered.get(id);
     if (discarded.has(id)) return { status: 'discarded' };
+    if (!sure) return { status: 'phone' };
     const refused = outbox.refused();
     if (kind === 'settings') return refused && refused.id === id ? { status: 'refused', reason: refused.reason } : { status: 'applied' };
     return { status: 'waiting' };
@@ -259,11 +266,14 @@
   }
 
   function cameToFront() {
-    if (document.visibilityState !== 'visible') { clearTimeout(timer); moveOn(); return; }
+    if (document.visibilityState !== 'visible') { clearTimeout(timer); return; }
     frontAt = Date.now();
     quick = true;
     if (frontAt - answeredAt > 2 * POLL_SLOW_MS) reachable = null; // what it said before may be over
-    if (registration) registration.update().catch(() => {}); // an installed page can stay open for weeks
+    if (registration) {
+      registration.update().catch(() => {}); // an installed page can stay open for weeks
+      nudge();
+    }
     changed();
     askRefresh({ if_older_than_s: REFRESH_AGE_S });
     tick();
@@ -281,17 +291,35 @@
     await Promise.race([registration.sync.register('outbox').catch(() => {}), sleep(SYNC_MS)]);
   }
 
-  // Loads the new version of the page, once, and not under the athlete's hands.
+  // Chrome now and then leaves a new worker waiting although it asked to take over; asked again, it does.
+  let nudging = 0;
+  function nudge() {
+    clearTimeout(nudging);
+    nudging = setTimeout(() => {
+      if (!registration.waiting) return;
+      registration.waiting.postMessage('take over');
+      nudge();
+    }, NUDGE_MS);
+  }
+
+  // Loads the new version of the page, once, as soon as a reload loses no input.
   function moveOn() {
     if (!outdated || reloading || adding || held.some((r) => !r.kept)) return;
-    if (document.visibilityState === 'visible' && unsaved.some((fn) => fn())) return;
+    if (unsaved.some((fn) => fn())) return;
     reloading = true;
     location.reload();
   }
 
   if (navigator.serviceWorker) {
     navigator.serviceWorker.addEventListener('message', (ev) => { if (ev.data === 'new version') { outdated = true; moveOn(); } });
-    navigator.serviceWorker.ready.then((reg) => { registration = reg; if (held.length) askSync(); });
+    navigator.serviceWorker.ready.then((reg) => {
+      registration = reg;
+      if (held.length) askSync();
+      const watch = () => { if (reg.installing) reg.installing.addEventListener('statechange', nudge); };
+      reg.addEventListener('updatefound', watch);
+      watch();
+      nudge();
+    });
     // without it the page still works, but only while the computer answers
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
   }
@@ -488,12 +516,12 @@
       changed();
     },
     state: () => ({
-      ...(reachable ? server || {} : {}), reachable, note: note || refreshNote, bundle_note: bundleNote, discard_note: discardNote,
+      ...(reachable ? server || {} : {}), reachable, offline: reachable === false && silent, note: note || refreshNote, bundle_note: bundleNote, discard_note: discardNote,
       send_notes: Object.fromEntries(Object.entries(sendNotes).map(([kind, text]) => [kind, held.some((r) => r.kind === kind) ? text : null])),
       // {id, kind, body, kept, discarded}; those the computer has by now are among the requests
       held: [...held, ...[...limbo.values()].filter((l) => l.discarded).map((l) => ({ ...l.row, discarded: true }))]
         .filter((r) => !reachable || ![...server.waiting, ...server.outcomes].some((o) => o.id === r.id)),
-      settings_refused: outbox.refused(), refreshing: !!jobRuns(), layout,
+      held_sure: sure, settings_refused: outbox.refused(), refreshing: !!jobRuns(), layout,
       sections: sections && Object.fromEntries([...sections].map(([id, s]) => [id, { ...s.meta, empty: !s.entry.data.length }])),
     }),
   };

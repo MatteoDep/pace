@@ -925,7 +925,7 @@ Tailscale sets `Tailscale-User-Login` for users of the tailnet and removes a cop
 
 | Route | Answer |
 |---|---|
-| `GET /` and the page's files | the file; any other path is 404. `sw.js` gets its version filled in for each request, a hash of all the page's files |
+| `GET /` and the page's files | the file; any other path is 404. `sw.js` gets its version filled in for each request, a hash of all the page's files; it is 503 while the files in `web/` are not the ones the running server knows |
 | `GET /api/state` | `{"settings", "waiting", "outcomes", "bundle", "storage_error", "running", "last_refresh", "errors"}` |
 | `GET /api/bundle` | the bundle file with an `ETag`, gzipped when accepted; 304 when `If-None-Match` holds the tag, 404 when there is no bundle yet |
 | `POST /api/requests` | a JSON list of `{"id", "at", "op", "params"}` -> `{"results": [{"id", "status", "reason"}]}`, status `waiting`, `applied` or `refused`; the waiting ones are saved, and applied next |
@@ -971,12 +971,14 @@ What waits on the phone is in the browser's IndexedDB, which the page and its se
   The reason of a refused one is stored for the page, whoever sent it.
 - The page lists what waits while the computer does not take it, each with its time and a `Discard` button.
   A discarded change that was being sent at that moment may have arrived: the page says so until the computer's state tells.
+- When the browser cannot read its storage, the page goes on with the rows it last knew and those it stored since, and takes none of them as sent.
 - A stored row that this version of the page cannot send is listed and kept until the athlete discards it.
 
-The page draws its copies of the last state and bundle at once, then asks the computer; without an answer in 3 s it shows "Offline, data as of ...".
-While offline it shows no error, running job or storage problem of the old state, and a change that waits on the phone is shown as such, whatever that state says about it.
+The page draws its copies of the last state and bundle at once, then asks the computer; without an answer in 3 s it shows "Offline, data as of ...", and after an error answer "No new data, data as of ..." with the reason.
+Until the next good answer it shows no error, running job or storage problem of the old state, and a change that waits on the phone is shown as such, whatever that state says about it.
 The service worker answers the page's own files from its copy and never answers `/api/`.
-A new version is copied completely or not at all, and then reloads an open page once: when no form has unsaved input, or when the page is hidden.
+A new version is copied completely or not at all, and then reloads an open page once, as soon as no form has unsaved input, hidden or not.
+Unsaved input is a typed weight, an open settings form that was changed, and a choice on a card that differs from what the card holds.
 The copies hold training and health data; clearing the site's data in the browser removes them, and with them what still waits.
 
 The page asks for the state every 3 s while something waits or runs, and in the first minute after it opens without an answer, else every 60 s, and only while it is visible; it loads the bundle again when `bundle` changes.
