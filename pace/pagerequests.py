@@ -50,10 +50,13 @@ MAX_ATTEMPTS = 3
 #: A failure counts as an attempt only this long after the last one that did: the dashboard server retries
 #: within minutes, and one short Garmin outage must not use up a request's attempts.
 ATTEMPT_SPACING = timedelta(hours=6)
-#: A request still failing this many days after its first failure is refused, whatever the failures were:
-#: failures Garmin's throttling or silence caused do not count as attempts, and must not keep a request
-#: (and the requests queued behind it) waiting forever.
+#: A request that keeps failing for this many days is refused, whatever the failures were: failures Garmin's
+#: throttling or silence caused do not count as attempts, and must not keep a request (and the requests
+#: queued behind it) waiting forever.
 MAX_FAILING_DAYS = 7
+#: With more than this between two failures in a row, the days are counted from the later one: the computer was
+#: off, and nothing was tried.
+MAX_FAILING_GAP = timedelta(hours=48)
 #: The run's call and time budget (the export's mechanism): past it, or once Garmin throttles or does
 #: not answer, calls are not sent and their requests wait for the next run.
 MAX_CALLS = 30
@@ -247,7 +250,8 @@ class _Seen:
     applied: bool = False
     failures: int = 0  # the counted ones
     last_counted: datetime | None = None  # the latest of them with a usable time
-    first_failed: date | None = None
+    first_failed: date | None = None  # of the failing that still goes on
+    last_failed: datetime | None = None  # the latest failure in the log with a usable time
     gave_up: bool = False  # a refusal logged after failures (not a refusal code): never tried again
 
     def counts(self, code: Any, http: Any, at: datetime | None) -> bool:
@@ -255,6 +259,14 @@ class _Seen:
         set back catches up none is, and MAX_FAILING_DAYS ends the request."""
         spaced = at is None or self.last_counted is None or at - self.last_counted >= ATTEMPT_SPACING
         return spaced and _counts(code, http)
+
+    def failing_since(self, at: datetime) -> date:
+        """The first day of the failing that a failure at `at` goes on with, or starts. A clock that was set back
+        leaves no gap, only an earlier first day."""
+        day = at.astimezone().date()
+        if self.first_failed is None or self.last_failed is None or at - self.last_failed > MAX_FAILING_GAP:
+            return day
+        return min(self.first_failed, day)
 
 
 def _logged_time(value: Any) -> datetime | None:
@@ -287,8 +299,8 @@ def _load_log(path: Path) -> dict[tuple[str, str], _Seen]:
             s.applied = True
         elif status in ("failed", "refused") and code not in REFUSED_CODES and code is not None:
             at = _logged_time(entry.get("time"))
-            if at is not None and (s.first_failed is None or at.date() < s.first_failed):
-                s.first_failed = at.date()
+            if at is not None:
+                s.first_failed, s.last_failed = s.failing_since(at), at
             if s.counts(code, entry.get("http"), at):
                 s.failures += 1
                 s.last_counted = at or s.last_counted
@@ -483,9 +495,10 @@ class _Run:
         if seen.counts(failure.code, failure.http, self.at) and seen.failures + 1 >= MAX_ATTEMPTS:
             return self._result(req, op, "refused", failure.code, f"{_GAVE_UP}: {failure.message}", did,
                                 failure.http, h, True)
-        if seen.first_failed is not None and seen.first_failed <= self.today - timedelta(days=MAX_FAILING_DAYS):
+        since = seen.failing_since(self.at)
+        if since <= self.today - timedelta(days=MAX_FAILING_DAYS):
             return self._result(req, op, "refused", failure.code,
-                                f"gave up: failing since {seen.first_failed.isoformat()}: {failure.message}", did,
+                                f"gave up: failing since {since.isoformat()}: {failure.message}", did,
                                 failure.http, h, True)
         self.failed_targets |= targets
         return self._result(req, op, "failed", failure.code, failure.message, did, failure.http, h, True)

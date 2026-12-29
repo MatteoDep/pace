@@ -11,6 +11,7 @@ from pace import pagerequests as pr
 from pace.api import ApiError
 from pace.cache import Cache
 from pace.envelope import PaceError
+from pace.serve import pending
 
 A = 12345678901
 A2 = 12345678902
@@ -547,17 +548,81 @@ def test_odd_gear_answer_is_failed_not_refused(fake, method) -> None:
     assert (res["status"], res["code"]) == ("failed", "internal") and fake.writes() == []
 
 
-def test_gives_up_a_week_after_the_first_failure(fake) -> None:
-    first = effort()
-    old = {"id": "r1", "hash": pr.content_hash(first["op"], first["params"]), "op": "effort.set",
-           "status": "failed", "code": "network", "http": None, "reason": "Connection issue",
-           "time": "2026-11-19T08:00:00+00:00"}
-    pr.log_path().write_text(json.dumps(old) + "\n")
-    fake.answers["connectapi"] = ApiError("network", "Connection issue", None)
-    [res] = run([first], today=date(2026, 11, 25))
-    assert res["status"] == "failed"  # six days: still retried
-    [res] = run([first], today=date(2026, 11, 26))  # seven days: the first day it gives up
-    assert res["status"] == "refused" and res["reason"].startswith("gave up: failing since 2026-11-19")
+NO_ANSWER = ApiError("network", "Connection issue", None)
+
+
+def test_gives_up_after_a_week_of_failures_at_most_48_hours_apart(fake, clock) -> None:
+    fake.answers["connectapi"] = NO_ANSWER
+    run([effort()], today=TODAY)
+    clock.forward(hours=48)
+    run([effort()], today=clock.now.date())
+    clock.forward(hours=48)
+    run([effort()], today=clock.now.date())
+    clock.forward(hours=47)
+    [res] = run([effort()], today=clock.now.date())
+    assert res["status"] == "failed"  # day 6: still retried
+    clock.forward(hours=25)
+    [res] = run([effort()], today=clock.now.date())  # day 7: the first day it gives up
+    assert res["status"] == "refused" and res["reason"].startswith("gave up: failing since 2026-11-27")
     fake.calls.clear()
-    [res] = run([first])
-    assert res["status"] == "refused" and fake.calls == []
+    clock.forward(days=30)
+    [res] = run([effort()], today=clock.now.date())
+    assert res["status"] == "refused" and res["reason"] == "gave up: failing since 2026-11-27" and fake.calls == []
+
+
+def test_a_silence_starts_the_week_of_failing_again(fake, clock) -> None:
+    """The computer was off for 8 days after one failure."""
+    fake.answers["connectapi"] = NO_ANSWER
+    run([effort()], today=TODAY)
+    clock.forward(days=8)
+    for _ in range(30):
+        assert run([effort()], today=clock.now.date())[0]["status"] == "failed"
+        clock.forward(minutes=10)
+    for day in range(1, 8):
+        clock.forward(days=1)
+        [res] = run([effort()], today=clock.now.date())
+        assert res["status"] == ("failed" if day < 7 else "refused")
+    assert res["reason"].startswith("gave up: failing since 2026-12-05")
+
+
+def test_a_silence_does_not_reset_the_counted_attempts(fake, clock) -> None:
+    fake.answers["connectapi"] = ApiError("network", "HTTP error (503)", 503)
+    statuses = []
+    for _ in range(3):
+        statuses += [r["status"] for r in run([effort()], today=clock.now.date())]
+        clock.forward(days=8)
+    assert statuses == ["failed", "failed", "refused"]
+
+
+def test_clock_set_back_does_not_start_the_week_again(fake, clock) -> None:
+    fake.answers["connectapi"] = NO_ANSWER
+    for days in (0, 2, 2, 1):
+        clock.forward(days=days)
+        run([effort()], today=clock.now.date())
+    clock.forward(days=-3)  # day 2 again
+    assert [r["status"] for r in run([effort()], today=clock.now.date())] == ["failed"]
+    for days, status in ((2, "failed"), (2, "failed"), (1, "refused")):
+        clock.forward(days=days)
+        assert run([effort()], today=clock.now.date())[0]["status"] == status
+
+
+# --- what the dashboard server saved ----------------------------------------------------------
+
+def test_saved_presses_are_applied_and_settled(fake, clock) -> None:
+    """The rows `pace serve` keeps go through the real run, and its results back into the file."""
+    def activity(aid):
+        return ApiError("not_found", "No such activity", 404) if aid == A2 else {"activityId": aid}
+
+    fake.answers["get_activity"] = activity
+    fake.answers["add_weigh_in"] = ApiError("network", "HTTP error (503)", 503)
+    presses = [req("weight.add", {"kg": 70.5, "date": D}, id="w", at="2026-11-27T07:03:00.000Z"),
+               effort(A2, id="gone", at="2026-11-27T07:02:00.000Z", feel="weak"),
+               req("shoe.set", {"activity_id": A, "gear_uuid": U.upper()}, id="s", at="2026-11-27T07:01:00.000Z")]
+    assert {r["status"] for r in pending.add(presses, TODAY)} == {"waiting"}
+    results = run(json.loads(json.dumps(pending.load()["waiting"])))
+    assert [(r["id"], r["status"]) for r in results] == [("s", "applied"), ("gone", "refused"), ("w", "failed")]
+    assert pending.settle(results, clock.now) == 1
+    data = pending.load()
+    assert [(r["id"], r["params"]) for r in data["waiting"]] == [("w", {"kg": 70.5, "date": D})]
+    assert {r["id"]: (r["status"], r["reason"]) for r in data["outcomes"]} == {
+        "s": ("applied", None), "gone": ("refused", "No such activity")}

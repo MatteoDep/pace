@@ -169,7 +169,8 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "(not written when the day already has a manual weigh-in within 100 g). FILE is a JSON list of {id, version, at, "
      "op, params} (- reads stdin), applied in `at` order. data lists per request {id, version, op, status (applied | "
      "refused | failed; planned with --dry-run), code, reason, did}. The applied log ($PACE_HOME/requests-applied.jsonl) "
-     "skips a request applied before and counts failures (the third, counted at least 6 hours apart, or any a week after the first, becomes refused). The run has a 30-call, 240 s "
+     "skips a request applied before and counts failures (the third, counted at least 6 hours apart, becomes refused, and so does any after a week of failing; more than "
+     "48 hours without a failure start that week again). The run has a 30-call, 240 s "
      "budget, and a throttle or no answer from Garmin ends it: the remaining requests are failed, not attempted. "
      "--dry-run makes the validation reads and writes nothing, not even the log.",
      "keyed": "none", "args": ["FILE"], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0,
@@ -360,6 +361,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
                      "max_attempts": preq.MAX_ATTEMPTS,
                      "attempt_spacing_hours": int(preq.ATTEMPT_SPACING.total_seconds() // 3600),
                      "max_failing_days": preq.MAX_FAILING_DAYS,
+                     "max_failing_gap_hours": int(preq.MAX_FAILING_GAP.total_seconds() // 3600),
                      "max_calls": preq.MAX_CALLS, "max_seconds": preq.MAX_SECONDS,
                      "refused_codes": list(preq.REFUSED_CODES), "statuses": list(preq.STATUSES)},
         "folder": {"data_dir": ".pace", "marker": ".pace/folder.json", "token_store": ".pace/garmin",
