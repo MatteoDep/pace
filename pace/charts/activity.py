@@ -5,6 +5,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any
 
+from pace.cache import detail_ttl
 from pace.charts import style
 from pace.commands._helpers import cached_call
 from pace.commands.activity import details_table
@@ -19,7 +20,7 @@ async def fetch(start: date, end: date, *, today: date, cache: Any, tracker: Any
     """The per-sample details plus the activity itself (its type picks pace or speed)."""
     payload = await cached_call("get_activity_details", activity_id, cache=cache, ttl=86400, tracker=tracker,
                                 refresh=refresh)
-    info = await cached_call("get_activity", activity_id, cache=cache, ttl=86400, tracker=tracker, refresh=refresh)
+    info = await cached_call("get_activity", activity_id, cache=cache, ttl=detail_ttl, tracker=tracker, refresh=refresh)
     info = info if isinstance(info, dict) else {}
     kind = info.get("activityTypeDTO") or info.get("activityType")
     type_key = kind.get("typeKey") if isinstance(kind, dict) else kind

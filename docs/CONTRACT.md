@@ -195,6 +195,9 @@ Feel labels match case-insensitively and accept `_` for `-`.
 
 `gear link ACTIVITY_ID GEAR_UUID` adds one gear item to an activity and `gear unlink` removes one; `GEAR_UUID` is the 32-hex `uuid` from `gear list` (case-insensitive).
 To change shoes, link the new item first, then unlink the old one: Garmin keeps every linked item, so a failed link never leaves the activity without gear.
+`activity show ID` is cached one day, and 10 minutes while the activity started less than 48 hours ago, so an RPE or feel entered later on the watch shows up soon; `plan status`, the activity chart and `requests apply` share that entry.
+`gear activities` is cached 6 hours (`cache_ttl_overrides` can change it).
+Garmin links the default shoe to a new activity by itself, so `activity list` without a date range drops the cached `gear activities` lists when it fetches and its newest activity is not in the list it had stored, or it had none.
 `activity gear ID` reads an activity's gear (cached 5 minutes, since gear changed in the Garmin app cannot be invalidated by `pace`).
 To review gear across many activities, do not call `activity gear` once per activity (10 calls a minute): `gear list`, then `gear activities UUID` once per item, then `activity list` for the range; an activity in no item's list has no gear.
 There is no `--yes` flag anywhere in the CLI: a write either runs (given no `--dry-run`) or it doesn't.
@@ -406,7 +409,7 @@ An unmatched session keeps a stored `done` or `skipped`; otherwise `rest` for in
 Planned sums every session in the range except `skipped` and intensity `rest`; actual sums every activity in the range, matched or not, by sport family.
 `intensity_planned_s` is the planned seconds per intensity over the same sessions, and `intensity_missing` counts those without a duration target.
 
-RPE and feel are read with `get_activity` for every activity in the range: one Garmin call per activity, cached one day under the same key as `activity show`, so a long range is slow and counts against the rate limit.
+RPE and feel are read with `get_activity` for every activity in the range: one Garmin call per activity, cached under the same key and for the same time as `activity show`, so a long range is slow and counts against the rate limit.
 `--no-effort` skips them and leaves `rpe` and `feel` null.
 An activity whose `get_activity` call fails also gets `rpe` and `feel` null; the command still succeeds, and `data.effort_error` is `{"code", "message"}` of the first failure (absent when none failed).
 With `effort_error`, a null `rpe` or `feel` does not mean that the value is missing on Garmin.
@@ -552,7 +555,7 @@ Kinds so far:
   A range cut by explicit flags shows partial edge weeks, only the days inside it; sessions without a `duration_s` are counted per week and noted on the bar.
   `summary = {"sport", "weeks": [{"week", "start", "zones_s": [z1..z5], "planned_s": {easy, moderate, hard}, "planned_missing", "low_share"}], "empty"}`; `low_share` is the fraction of zone time in zones 1-2 (null when no zone time).
 - `activity ID`: pace (running family, min/km, faster is up, samples under 0.5 m/s dropped) or speed (other sports, km/h), heart rate on a second axis and elevation below, all over distance.
-  Takes no flags; it reads `get_activity_details` and `get_activity` (type, name, summary), both cached for a day.
+  Takes no flags; it reads `get_activity_details` and `get_activity` (type, name, summary), cached for a day (`get_activity` of an activity of the last 48 hours for 10 minutes, as in `activity show`).
   The details use the finest bucket of the `pace activity details` ladder that gives at most 300 points (raw samples when there are that few or fewer).
   The title is the activity name (else "Activity") and its local date, never the id.
   `range` is the day of the activity, `from` = `to`.
@@ -708,10 +711,13 @@ Refusals, all before any write: `bad_args` without a current LT1 and LT2 record 
 
 The recipe is `$PACE_HOME/dashboard/recipe.json`, or the file given with `--recipe`.
 When the default file does not exist, the built-in default recipe runs.
+It exports `load`, `rhr`, `weight`, `race_predictions`, `fitness_age`, `activities`, `shoes`, `shoe_activities`, `activity_effort`, `plan` (`plan status` from 7 days back to 35 ahead, without effort: rows `date`, `sessions`, `unplanned`) and `plan_blocks` (the plan's blocks: `id`, `name`, `phase`, `start`, `end`, `focus`).
+`activities` runs before `shoes` and `shoe_activities`, so a shoe list that a new activity drops is read again in the same export.
 A missing `--recipe` file, a file that is not valid JSON, and a recipe that breaks any rule below are `bad_args`, and nothing is written.
 
 The default recipe's measured cost: a cold run (empty cache) made 50 Garmin calls in 261 s with 7 shoes, and an immediate second run made 0 calls in about 1 s.
-On later refreshes the cost is driven by `activity show` (cached one day, one call per activity) and `gear activities` (cached 5 minutes, one call per shoe; raise it with `cache_ttl_overrides` for `gear.activities` in `config.toml`).
+That was measured before the `plan` datasets were added; `plan status` costs one more call (the activity list of its range).
+On later refreshes the cost is driven by `activity show` (one call per activity, cached one day, or 10 minutes for one of the last 48 hours) and `gear activities` (one call per shoe, cached 6 hours and dropped when `activity list` sees a new activity; change the time with `cache_ttl_overrides` for `gear.activities` in `config.toml`).
 Today's `race_predictions` row can have null times until Garmin computes it, so a page shows the latest row with values.
 
 A recipe is `{"version": 1, "datasets": [...]}` with 1 to 50 datasets; unknown keys are refused at both levels.

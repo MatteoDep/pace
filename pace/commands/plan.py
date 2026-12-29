@@ -6,7 +6,7 @@ from typing import Any
 import typer
 
 from pace import matching, plan, planpush
-from pace.cache import Cache, CacheTracker
+from pace.cache import Cache, CacheTracker, detail_ttl
 from pace.commands._helpers import cached_call, read_json
 from pace.dates import parse_date
 from pace.effort import with_effort
@@ -23,7 +23,6 @@ app.add_typer(block_app, name="block")
 
 _NONE_HELP = " `none` clears it."
 _ACTIVITIES_TTL = 600
-_ACTIVITY_TTL = 86400  # same key and ttl as `activity show`
 
 
 def plan_range(from_: str | date | None, to: str | date | None, past: int, ahead: int, today: date) -> tuple[date, date]:
@@ -107,7 +106,7 @@ def status(from_: str | None = typer.Option(None, "--from", help="Range start; d
            past: int = typer.Option(7, "--past", help="Days before today when --from is not given."),
            ahead: int = typer.Option(7, "--ahead", help="Days after today when --to is not given."),
            no_effort: bool = typer.Option(False, "--no-effort",
-                                          help="Skip RPE and feel: they cost one Garmin call per activity (cached one day)."),
+                                          help="Skip RPE and feel: they cost one Garmin call per activity (cached 10 minutes for activities of the last 48 hours, else one day)."),
            no_cache: bool = NO_CACHE_OPT) -> None:
     """Planned vs done for a range: sessions matched to Garmin activities, unplanned activities, totals."""
     async def work() -> Result:
@@ -124,7 +123,7 @@ def status(from_: str | None = typer.Option(None, "--from", help="Range start; d
                 for a in rows:
                     try:
                         full = with_effort(await cached_call("get_activity", a["activityId"], cache=cache,
-                                                             ttl=_ACTIVITY_TTL, tracker=tracker, refresh=no_cache))
+                                                             ttl=detail_ttl, tracker=tracker, refresh=no_cache))
                     except PaceError as err:  # an unreadable activity leaves its rpe and feel null, not the whole call
                         effort_error = effort_error or {"code": err.code, "message": err.message}
                         continue

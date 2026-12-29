@@ -1,9 +1,15 @@
+import asyncio
 import json
+from datetime import date, datetime, timezone
 
 import pytest
 from typer.testing import CliRunner
 
+from pace import pagerequests
 from pace.api import ApiError
+from pace.cache import Cache, CacheTracker
+from pace.charts import activity as activity_chart
+from pace.commands import plan as plan_commands
 from pace.commands.activity import DETAIL_METRICS, app, details_table
 
 runner = CliRunner()
@@ -264,3 +270,86 @@ def test_effort_bad_args(fake_api, argv) -> None:
     res = runner.invoke(app, argv)
     assert res.exit_code == 2 and json.loads(res.stdout)["error"]["code"] == "bad_args"
     assert fake_api["calls"] == []
+
+
+# -- cache lifetimes ----------------------------------------------------------
+
+def _stored_ttl(key: str) -> int | None:
+    cache = Cache()
+    row = cache._conn.execute("SELECT ttl FROM cache WHERE key = ?", (key,)).fetchone()
+    cache.close()
+    return row[0] if row else None
+
+
+def _show() -> None:
+    assert runner.invoke(app, ["show", "7"]).exit_code == 0
+
+
+def _plan_status() -> None:
+    res = runner.invoke(plan_commands.app, ["status"])
+    assert res.exit_code == 0, res.stdout
+
+
+def _chart() -> None:
+    cache = Cache()
+    asyncio.run(activity_chart.fetch(date.today(), date.today(), today=date.today(), cache=cache,
+                                     tracker=CacheTracker(), refresh=False, activity_id=7))
+    cache.close()
+
+
+def _page_request() -> None:
+    cache = Cache()
+    asyncio.run(pagerequests._Run(dry_run=True, today=date.today(), seen={}, writer=None, cache=cache).activity(7))
+    cache.close()
+
+
+@pytest.mark.parametrize("path", [_show, _plan_status, _chart, _page_request])
+def test_every_reader_of_a_recent_activity_stores_it_briefly(fake_api, path) -> None:
+    now = datetime.now(timezone.utc)
+    recent = {"activityId": 7, "startTimeLocal": now.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+              "summaryDTO": {"startTimeGMT": now.strftime("%Y-%m-%dT%H:%M:%S.0")}}
+    fake_api["payload"] = lambda m, a, kw: [recent] if m == "get_activities_by_date" else recent
+    path()
+    assert _stored_ttl("get_activity:7") == 600
+
+
+GEAR_KEY = "get_gear_activities:abc"
+
+
+def _list_after(fake_api, previous: list | None, now: list) -> int | None:
+    """Run `activity list` over an expired previous list; the ttl of the shoe list that is left, if any."""
+    cache = Cache()
+    cache._put(GEAR_KEY, [], 3600)
+    if previous is not None:
+        cache._put("activities:20:None", previous, 0)
+    cache.close()
+    fake_api["payload"] = lambda m, a, kw: now if a[0] == 0 else []
+    assert runner.invoke(app, ["list"]).exit_code == 0
+    return _stored_ttl(GEAR_KEY)
+
+
+def _ids(*ids: int) -> list[dict]:
+    return [{"activityId": i} for i in ids]
+
+
+def test_new_activity_drops_gear_lists(fake_api) -> None:
+    assert _list_after(fake_api, _ids(2, 1), _ids(3, 2, 1)) is None
+
+
+def test_no_previous_list_drops_gear_lists(fake_api) -> None:
+    assert _list_after(fake_api, None, _ids(2, 1)) is None
+
+
+@pytest.mark.parametrize("now", [_ids(2, 1), _ids(1), []])  # unchanged, newest deleted, all deleted
+def test_same_activities_keep_gear_lists(fake_api, now) -> None:
+    assert _list_after(fake_api, _ids(2, 1), now) == 3600
+
+
+def test_cached_list_keeps_gear_lists(fake_api) -> None:
+    fake_api["payload"] = lambda m, a, kw: _ids(1) if a[0] == 0 else []
+    runner.invoke(app, ["list"])
+    cache = Cache()
+    cache._put(GEAR_KEY, [], 3600)
+    cache.close()
+    runner.invoke(app, ["list"])
+    assert _stored_ttl(GEAR_KEY) == 3600 and len(fake_api["calls"]) == 1

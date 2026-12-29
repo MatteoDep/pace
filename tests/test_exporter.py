@@ -527,3 +527,10 @@ def test_cli_init_with_check_is_bad_args(garmin) -> None:
     assert code == 2 and doc["error"]["code"] == "bad_args"
     assert "--init" in doc["error"]["message"] and "--check" in doc["error"]["message"]
     assert not recipe_path().exists()
+
+
+def test_default_recipe_without_a_plan_exports(garmin) -> None:
+    bundle, _ = run_recipe(parse_recipe(DEFAULT_RECIPE, COMMANDS), previous=None, max_calls=200, max_seconds=60)
+    for id_ in ("plan", "plan_blocks"):
+        section = bundle["datasets"][id_]
+        assert section["rows"] == [] and section["meta"]["stale"] is False and section["meta"]["error"] is None

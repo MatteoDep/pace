@@ -117,3 +117,10 @@ def test_exportable_commands_have_no_other_output_option() -> None:
             if writes:
                 assert isinstance(p, click.Option) and all(o in REFUSED_FLAGS for o in spellings), (
                     f"{name}: {spellings}")
+
+
+def test_default_recipe_lists_activities_before_the_shoes() -> None:
+    # a new activity drops the cached shoe lists, which the same export must then read again
+    ids = [d["id"] for d in DEFAULT_RECIPE["datasets"]]
+    assert ids.index("activities") < ids.index("shoes") < ids.index("shoe_activities")
+    assert {"plan", "plan_blocks"} <= set(ids)

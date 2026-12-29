@@ -24,7 +24,7 @@ from typing import Any
 from pace import config, ratelimit, store
 from pace.cache import Cache, CacheTracker
 from pace.commands._helpers import cached_call
-from pace.commands.activity import DETAIL_TTL, GEAR_TTL
+from pace.commands.activity import GEAR_TTL, detail_ttl
 from pace.effort import FEEL_LEVELS
 from pace.envelope import PaceError, log
 from pace.factory import resolve_upn, today_ttl
@@ -322,7 +322,7 @@ class _Run:
     async def activity(self, activity_id: int) -> None:
         """Raises not_found when the activity does not exist; same cache key and TTL as `activity show`."""
         if activity_id not in self.activities:
-            await cached_call("get_activity", activity_id, cache=self.cache, ttl=DETAIL_TTL, tracker=self.tracker)
+            await cached_call("get_activity", activity_id, cache=self.cache, ttl=detail_ttl, tracker=self.tracker)
             self.activities.add(activity_id)
 
     async def _read_shoes(self, refresh: bool) -> set[str]:

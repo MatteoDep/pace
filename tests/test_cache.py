@@ -1,10 +1,11 @@
 """Tests for the SQLite cache."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from pace.cache import Cache, CacheTracker, ttl_for_day
+from pace.cache import Cache, CacheTracker, detail_ttl, ttl_for_day
+from pace.commands import activity
 
 
 @pytest.mark.asyncio
@@ -117,4 +118,38 @@ async def test_invalidate_escapes_like_wildcards(tmp_path) -> None:
     await cache.get_or_fetch("axb:1", lambda: _ret(2), ttl=600)
     assert cache.invalidate("a_b") == 1          # `_` must not act as a wildcard
     assert cache.stats()["entries"] == 1
+    cache.close()
+
+
+def _started(age_h: float) -> dict:
+    start = datetime.now(timezone.utc) - timedelta(hours=age_h)
+    return {"summaryDTO": {"startTimeGMT": start.strftime("%Y-%m-%dT%H:%M:%S.0")}}
+
+
+@pytest.mark.parametrize("age_h, ttl", [(1, 600), (47, 600), (49, 86400)])
+def test_detail_ttl(age_h, ttl) -> None:
+    assert detail_ttl(_started(age_h)) == ttl
+    assert activity.detail_ttl is detail_ttl
+
+
+@pytest.mark.parametrize("bad", [None, [], {}, {"summaryDTO": None}, {"summaryDTO": {"startTimeGMT": "x"}},
+                                 {"summaryDTO": {"startTimeGMT": 5}}])
+def test_detail_ttl_unreadable(bad) -> None:
+    assert detail_ttl(bad) == 86400
+
+
+@pytest.mark.asyncio
+async def test_callable_ttl_is_applied_to_the_fetched_value(tmp_path) -> None:
+    cache = Cache(tmp_path / "c.db")
+    await cache.get_or_fetch("k", lambda: _ret(7), ttl=lambda value: value * 100)
+    assert cache._conn.execute("SELECT ttl FROM cache WHERE key = 'k'").fetchone()[0] == 700
+    cache.close()
+
+
+@pytest.mark.asyncio
+async def test_peek_returns_expired_values(tmp_path) -> None:
+    cache = Cache(tmp_path / "c.db")
+    assert cache.peek("k") is None
+    await cache.get_or_fetch("k", lambda: _ret([1]), ttl=0)
+    assert cache.peek("k") == [1]
     cache.close()
