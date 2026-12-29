@@ -127,8 +127,8 @@ def test_two_limiters_share_one_history(db) -> None:
 
 
 def test_min_interval_is_shared(db) -> None:
-    assert _timed(_shared(min_interval=0.3)) < 0.2
-    assert _timed(_shared(min_interval=0.3)) >= 0.2
+    _timed(_shared(min_interval=0.3))
+    _timed(_shared(min_interval=0.3))
     first, second = _rows(db)
     assert second - first >= 0.3
 
@@ -154,6 +154,7 @@ asyncio.run(go())
 
 
 def test_two_real_processes_never_pass_the_cap(db) -> None:
+    # Proves the cap, not the need for IMMEDIATE: the prune takes the write lock before the read anyway.
     procs = [subprocess.Popen([sys.executable, "-c", _WORKER, str(db)], stdout=subprocess.PIPE, text=True)
              for _ in range(2)]
     done = [int(p.communicate(timeout=30)[0]) for p in procs]

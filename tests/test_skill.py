@@ -453,3 +453,12 @@ def test_dash_syncs_first() -> None:
     flat = " ".join(" ".join(lines).split())
     for phrase in ("left for the next run", "could not be synced, ask the coach", "login needed"):
         assert phrase in flat, phrase
+
+
+def test_skill_handles_the_call_limit() -> None:
+    text = SKILL.read_text()
+    line = next(x for x in text.splitlines() if x.startswith("- `deferred`:"))
+    assert "do not retry now" in line and "was not sent" in line
+    review = text[text.index("Run review ("):text.index("Shoe check")]
+    assert "`effort_error`" in review and "do not ask" in review
+    assert "`garmin_error`" in text

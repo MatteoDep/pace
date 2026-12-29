@@ -408,7 +408,9 @@ Planned sums every session in the range except `skipped` and intensity `rest`; a
 
 RPE and feel are read with `get_activity` for every activity in the range: one Garmin call per activity, cached one day under the same key as `activity show`, so a long range is slow and counts against the rate limit.
 `--no-effort` skips them and leaves `rpe` and `feel` null.
-An activity whose `get_activity` call fails also gets `rpe` and `feel` null; the command still succeeds.
+An activity whose `get_activity` call fails also gets `rpe` and `feel` null; the command still succeeds, and `data.effort_error` is `{"code", "message"}` of the first failure (absent when none failed).
+With `effort_error`, a null `rpe` or `feel` does not mean that the value is missing on Garmin.
+A `deferred` failure stops the effort reads, so every later activity has them null too; after any other failure they go on.
 
 ### Push and unpush
 
@@ -443,6 +445,7 @@ The envelope is `ok: false` with the first error only when every session failed 
 If the session vanished from the file during the push (`not_found`, hint `pace plan show`), or saving after a landed upload failed, the result is an error whose `garmin` carries the landed ids and whose hint names the `pace workout delete` call that cleans up.
 If only the save after the schedule failed, the workout id is already recorded and the hint says to push again, which replaces it.
 Any error outside the Garmin calls, such as an unreadable `plan.json`, fails that session only; the results already collected are kept.
+When the upload of a re-push is `deferred`, the old workout is already deleted: the hint says so and to push the session again, and that push needs no `--force`.
 A `network` or `internal` error on the upload is ambiguous, so its hint says to look for the `pace: <name>` workout in `pace workout list` before retrying; an upload response without `workoutId`, or a schedule response without `workoutScheduleId`, is an `internal` error.
 
 `--dry-run` takes no lock, makes no network call and changes no file; `data.dry_run` is true and each result lists the steps it would run with their exact payloads (the schedule path shows `{workout_id}` for the id the upload would return).
@@ -601,6 +604,7 @@ Partial estimates are skipped by `due`.
 The race and training-effect rules look only at runs after the last complete estimate; the run before it serves the break rule alone.
 If no run exists in the 56 days before the estimate, a break longer than that which straddles the estimate is not detected.
 When the list read fails (not `auth_required`), `due` is null and `due_error` says why; the rest of `data` is returned.
+When the watch zones read fails (not `auth_required`), `garmin` and `in_sync` are null and `garmin_error` says why, with the code, such as `watch zones unreadable (deferred): ...`; it is absent otherwise.
 The latest field test being 84 days old or more makes a retest due even when the threshold has no current record.
 
 ### `zones estimate`
@@ -782,7 +786,7 @@ A `foreach` child that fails is recorded in `meta.errors` as `{"parent": {"<plac
 A `foreach` dataset whose parent section is stale with no rows does not run; it keeps its previous rows (same column rule) with `stale: true`, `reason: "error"` and the parent's error code, and the summary carries the parent's message.
 `auth_required` stops the export, whether a whole command, a `foreach` child or a single failed day returns it: no bundle is written, the previous one stays, and the envelope carries the error.
 A missing, unreadable or non-object previous bundle counts as none; sections whose ids left the recipe are dropped.
-Commands that catch per-item errors themselves (`plan status` effort, the due check of `zones show`) return nulls for a deferred item, with no `stale` flag.
+Commands that catch per-item errors themselves (`plan status` effort, the due check of `zones show`) return nulls for a deferred item, with no `stale` flag; the command's own output names the failure in `effort_error`, `due_error` or `garmin_error`.
 
 ### Summary
 

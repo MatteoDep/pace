@@ -169,6 +169,7 @@ def test_status_clips_to_today_and_fetches_effort(status_api) -> None:
     assert _methods(status_api).count("get_activity") == 2
     un = doc["data"]["days"][0]["unplanned"]
     assert [u["activity_id"] for u in un] == [10, 11] and un[0]["rpe"] is not None
+    assert "effort_error" not in doc["data"]
     assert doc["cache"] is not None
 
 
@@ -197,5 +198,29 @@ def test_status_survives_one_failed_effort_fetch(status_api, monkeypatch) -> Non
     monkeypatch.setattr("pace.commands._helpers.safe_call", safe_call)
     today = date.today().isoformat()
     status_api["rows"] = [_row(10, today), _row(11, today)]
-    un = {u["activity_id"]: u for u in _run("status", "--past", "0", "--ahead", "0")["data"]["days"][0]["unplanned"]}
+    data = _run("status", "--past", "0", "--ahead", "0")["data"]
+    un = {u["activity_id"]: u for u in data["days"][0]["unplanned"]}
     assert (un[10]["rpe"], un[10]["feel"]) == (None, None) and un[11]["rpe"] is not None
+    assert data["effort_error"] == {"code": "network", "message": "boom"}
+
+
+def test_status_stops_at_a_deferred_effort_read_and_says_so(status_api, monkeypatch) -> None:
+    from pace.api import ApiError
+
+    async def safe_call(method, *args, **kwargs):
+        status_api["calls"].append((method, args, kwargs))
+        if method == "get_activities_by_date":
+            return True, status_api["rows"], None
+        if args[0] == 11:
+            return False, None, ApiError("deferred", "Not sent: the limit of 100 calls an hour is reached")
+        return True, {"activityId": args[0], "summaryDTO": {"directWorkoutRpe": 60, "directWorkoutFeel": 75}}, None
+
+    monkeypatch.setattr("pace.commands._helpers.safe_call", safe_call)
+    today = date.today().isoformat()
+    status_api["rows"] = [_row(i, today) for i in (10, 11, 12)]
+    data = _run("status", "--past", "0", "--ahead", "0")["data"]
+    assert [args[0] for method, args, _ in status_api["calls"] if method == "get_activity"] == [10, 11]
+    un = {u["activity_id"]: u["rpe"] for u in data["days"][0]["unplanned"]}
+    assert un[10] is not None and un[11] is None and un[12] is None
+    assert data["effort_error"] == {"code": "deferred",
+                                    "message": "Not sent: the limit of 100 calls an hour is reached"}

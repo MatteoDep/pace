@@ -110,6 +110,13 @@ def test_retry_hints_warn_about_non_idempotent_writes() -> None:
         assert "verify with the matching read" in HINTS[code], code
 
 
+def test_deferred_hint_covers_single_commands() -> None:
+    """Only a budgeted run continues by itself; any other command has to be repeated."""
+    from pace.envelope import HINTS
+    assert "the shared hourly or daily call limit is reached" in HINTS["deferred"]
+    assert "repeat any other command after the time given in the message" in HINTS["deferred"]
+
+
 def test_diary_in_schema() -> None:
     data = build_schema(None)
     entries = {c["name"]: c for c in data["commands"]}

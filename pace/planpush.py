@@ -141,8 +141,9 @@ async def _push_one(sid: int, *, dry_run: bool, force: bool, today: date) -> dic
         return {**res, "action": "skipped"}
     res["action"] = "pushed"
     snap = {"date": s["date"], "workout": copy.deepcopy(s["workout"])}
+    replacing = s["garmin"] is not None
     try:
-        if s["garmin"] is not None:
+        if replacing:
             await _step(res, "delete", delete_spec(s["garmin"]["workout_id"]), dry_run=dry_run, missing_ok=True)
             if not dry_run:
                 res["garmin"] = None
@@ -151,6 +152,10 @@ async def _push_one(sid: int, *, dry_run: bool, force: bool, today: date) -> dic
         try:
             workout_id = await _step(res, "upload", upload_spec(dsl), dry_run=dry_run)
         except PaceError as exc:
+            if exc.code == "deferred" and replacing:
+                raise PaceError(exc.code, exc.message, exc.http,
+                                "The old workout was removed from the watch and the new one was not sent: run "
+                                f"`pace plan push {sid}` again after the time given in the message.") from None
             if exc.code not in ("network", "internal"):
                 raise
             raise PaceError(exc.code, exc.message, exc.http,

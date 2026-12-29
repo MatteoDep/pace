@@ -59,6 +59,7 @@ For each, write one short opener built from the data, not a generic question:
 - unplanned: first check `pace workout calendar --from <date-3d> --to <date+3d>` (did the user move a planned workout?), then ask what it was.
 Several pending runs go in one message, one line each.
 RPE and feel already on the activity are used as given; ask for them only when missing.
+When `plan status` carries `effort_error`, some could not be read and may be on Garmin: do not ask for the missing ones, say in one line that they could not be read and why.
 Shoe check, only when `checkin.gear` is the JSON boolean `true` (re-read pending settings first, Settings): for each pending running, trail running, walking or hiking activity, the line names its linked shoe from `pace activity gear ID`, or says none is linked, and asks if it is right.
 Shoe names and uuids come from `pace gear list`, filtered to shoes (`gearTypeName`) that are active (`gearStatusName`), named by `customMakeModel`.
 On a correction: `pace gear link ACTIVITY_ID GEAR_UUID` for the named shoe, and `pace gear unlink ACTIVITY_ID GEAR_UUID` only for a shoe the user said was wrong; echo the change.
@@ -138,6 +139,7 @@ Units are SI (m, s, m/s, bpm): convert per `units` (Settings) to km or miles, mi
 Errors:
 - `auth_required`: as in Session start; stop.
 - `rate_limited`: wait 60 s, retry once, then stop and say so.
+- `deferred`: pace's own call limit is reached: do not retry now; tell the user when calls are free again (the message says it), then repeat the command after that; a deferred write was not sent.
 - `endpoint_unavailable`: not enabled on this account; do not retry.
 - `rejected`: Garmin refused a write; read its reason, fix the input, never retry unchanged.
 - `bad_args`: fix the call; check `pace schema <group>` for the exact flags.
@@ -212,7 +214,7 @@ Lab values: record them as reported with `pace zones add --source lab --date <da
 A record becomes current only with `pace zones accept ID [--only lt1|lt2]` on the user's yes (a lab record is current on entry unless older).
 A lab record stays current for 6 months, then `expired`: suggest a retest and show newer estimates next to it without applying them.
 To put the zones on the watch: `pace zones push --dry-run` reads the watch zones live and shows `before` (the watch now), `after` and the body; show the change and run `pace zones push` on yes.
-It is refused (`bad_args`) without a current LT1 and LT2 with HR, or when the floors are invalid; after it, run `pace zones show` and check `in_sync`: if it is not true, Garmin changed the floors on its side, so tell the user instead of claiming the watch is synced.
+It is refused (`bad_args`) without a current LT1 and LT2 with HR, or when the floors are invalid; after it, run `pace zones show` and check `in_sync`: if it is not true, Garmin changed the floors on its side, so tell the user instead of claiming the watch is synced; with `garmin_error` the watch zones could not be read, so say that the check is still open.
 Intensity rule: when `in_sync` is not true and both LT1 and LT2 have a current record, write workout DSL HR targets as bpm ranges from the current zones, not `z1..z5`.
 
 ## Coaching

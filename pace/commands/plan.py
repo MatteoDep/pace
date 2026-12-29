@@ -119,17 +119,24 @@ def status(from_: str | None = typer.Option(None, "--from", help="Range start; d
             sessions, rows = await fetch_status_inputs(start, end, today=today, cache=cache, tracker=tracker,
                                                        refresh=no_cache)
             effort: dict[int, dict] = {}
+            effort_error: dict[str, str] | None = None
             if not no_effort:
                 for a in rows:
                     try:
                         full = with_effort(await cached_call("get_activity", a["activityId"], cache=cache,
                                                              ttl=_ACTIVITY_TTL, tracker=tracker, refresh=no_cache))
-                    except PaceError:  # one unreadable activity leaves its rpe and feel null, not the whole call
+                    except PaceError as err:  # an unreadable activity leaves its rpe and feel null, not the whole call
+                        effort_error = effort_error or {"code": err.code, "message": err.message}
+                        if err.code == "deferred":  # the call limit or the budget: every later read would be too
+                            break
                         continue
                     effort[a["activityId"]] = {"rpe": full.get("rpe"), "feel": full.get("feel")}
         finally:
             cache.close()
-        return Result(matching.match(sessions, rows, today=today, effort=effort), tracker.report())
+        out = matching.match(sessions, rows, today=today, effort=effort)
+        if effort_error:
+            out["effort_error"] = effort_error
+        return Result(out, tracker.report())
 
     run("plan status", {"from": from_, "to": to, "past": past, "ahead": ahead, "no_effort": no_effort}, work)
 
