@@ -34,6 +34,10 @@ _CSS, _JS, _PNG = "text/css; charset=utf-8", "text/javascript; charset=utf-8", "
 WEB_FILES = {"index.html": "text/html; charset=utf-8", "theme.css": _CSS, "page.css": _CSS, "d3.min.js": _JS,
              "outbox.js": _JS, "dash.js": _JS, "page.js": _JS, "views.js": _JS, "sw.js": _JS,
              "manifest.json": "application/manifest+json", "icon-192.png": _PNG, "icon-512.png": _PNG, "LICENSE-d3": TEXT}
+#: What a file of a newer page ends in; another unknown file, such as an editor's backup, means nothing.
+_PAGE_SUFFIXES = (".html", ".js", ".css", ".json", ".png")
+#: The page asks for these all the time; their 200 and 304 would be most of the log.
+_POLLED = ("/api/state", "/api/bundle")
 SECURITY = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
@@ -61,8 +65,9 @@ def _same_origin(origin: str, host: str, port: str | None) -> bool:
     return (m[2].lower(), int(m[3] or default)) == (host.lower(), int(port or default))
 
 
-def refusal(method: str, headers: Any, users: frozenset[str]) -> str | None:
-    """Why a request is refused, or None. `headers` has `items()`, with repeated headers repeated."""
+def refusal(method: str, headers: Any, users: frozenset[str], port: int) -> str | None:
+    """Why a request is refused, or None. `headers` has `items()`, with repeated headers repeated; `port` is the
+    one the server listens on."""
     rows = [(name.lower(), value) for name, value in headers.items()]
     got, counts = dict(rows), Counter(name for name, _ in rows)
     if getattr(headers, "defects", None):  # the parser drops what follows a malformed line
@@ -72,6 +77,10 @@ def refusal(method: str, headers: Any, users: frozenset[str]) -> str | None:
     host = _HOST.fullmatch(got.get("host", ""))
     if host is None or not (_LOCAL.fullmatch(host[1]) or _TSNET.fullmatch(host[1])):
         return "This host name is not served."
+    if not _LOCAL.fullmatch(host[1]) and int(host[2] or 0) == port:
+        # Tailscale Serve sends its own port, or none. This is a browser on this computer that a forged DNS answer
+        # sent here, and its page could make up the login.
+        return "This name is not served on this port."
     direct = _LOCAL.fullmatch(host[1]) and not any(n.startswith(("x-forwarded-", "tailscale-")) for n in got)
     if not direct:
         login = got.get("tailscale-user-login", "").strip()
@@ -157,7 +166,8 @@ def _file(name: str) -> Answer:
     body = (WEB_DIR / name).read_bytes()
     if name != "sw.js":
         return Answer(200, body, WEB_FILES[name])
-    if {p.name for p in WEB_DIR.iterdir()} != WEB_FILES.keys():
+    found = {p.name for p in WEB_DIR.iterdir()}
+    if WEB_FILES.keys() - found or any(n.endswith(_PAGE_SUFFIXES) for n in found - WEB_FILES.keys()):
         # Updated under a running server: a phone would take a page with a part missing. Without a new worker it
         # keeps the complete version it has.
         return _text(503, "The page's files have changed: restart pace serve.")
@@ -235,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
         keep = not self.close_connection
         if "Content-Length" in self.headers or "Transfer-Encoding" in self.headers:
             self.close_connection = True  # until the body is read: it must never be taken for the next request
-        why = refusal(self.command, self.headers, self.server.users)
+        why = refusal(self.command, self.headers, self.server.users, self.server.server_port)
         if why is not None:
             self.close_connection = True  # what follows a refused request is not trusted to be one
             self._send(_text(403, why))
@@ -249,7 +259,7 @@ class Handler(BaseHTTPRequestHandler):
         name = path.removeprefix("/") or "index.html"
         if self.command not in ("GET", "HEAD", "POST") or path in POSTS:
             return _text(405, "Method not allowed.", Allow="POST" if path in POSTS else "GET, HEAD")
-        known = path in ("/api/state", "/api/bundle") or name in WEB_FILES
+        known = path in _POLLED or name in WEB_FILES
         if not known:
             return _text(404, "Not found.")
         if self.command == "POST":
@@ -323,6 +333,8 @@ class Handler(BaseHTTPRequestHandler):
         return "pace"
 
     def log_request(self, code: Any = "-", size: Any = "-") -> None:
+        if self.command == "GET" and self._path() in _POLLED and code in (200, 304):
+            return
         _log(f"{_shown(self.command or '-')} {_shown(self._path() or '-')} {int(code)}")
 
     def log_error(self, format: str, *args: Any) -> None:

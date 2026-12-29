@@ -25,6 +25,7 @@ from pace.serve import pending
 
 TSNET = "box.example-tailnet.ts.net"
 LOGIN = {"Tailscale-User-Login": "a@example.com"}
+PORT = 8788  # what the server listens on, for `refusal`
 STATUS = {"running": None, "last_refresh": None, "errors": []}
 
 
@@ -128,16 +129,26 @@ def press(rid="r1", **params):
     ({"Host": "localhost", "X-Forwarded-For": "100.64.0.1", **LOGIN}, True),
     ({"Host": f"{TSNET}.evil.example", **LOGIN}, False),
     ({"Host": f"{TSNET}\n", **LOGIN}, False),
+    ({"Host": f"{TSNET}:{PORT}", **LOGIN}, False),  # not through Tailscale: a forged DNS answer
+    ({"Host": f"{TSNET}:0{PORT}", **LOGIN}, False),
 ])
 def test_access(headers, ok):
-    assert (web.refusal("GET", headers, frozenset()) is None) is ok
+    assert (web.refusal("GET", headers, frozenset(), PORT) is None) is ok
+
+
+def test_ts_net_name_with_the_port_it_listens_on_is_refused(server):
+    """A page at http://x.ts.net:PORT/ whose name was made to point at 127.0.0.1 can send any login."""
+    port = server.server_port
+    assert ask(server, "GET", "/api/state", headers={"Host": f"{TSNET}:{port}", **LOGIN})[0] == 403
+    for host in (TSNET, f"{TSNET}:{port - 1}", f"localhost:{port}"):
+        assert ask(server, "GET", "/api/state", headers={"Host": host, **LOGIN})[0] == 200, host
 
 
 def test_user_option_limits_logins():
     users = frozenset({"a@example.com"})
-    assert web.refusal("GET", {"Host": TSNET, **LOGIN}, users) is None
-    assert web.refusal("GET", {"Host": TSNET, "Tailscale-User-Login": "b@example.com"}, users)
-    assert web.refusal("GET", {"Host": "localhost"}, users) is None
+    assert web.refusal("GET", {"Host": TSNET, **LOGIN}, users, PORT) is None
+    assert web.refusal("GET", {"Host": TSNET, "Tailscale-User-Login": "b@example.com"}, users, PORT)
+    assert web.refusal("GET", {"Host": "localhost"}, users, PORT) is None
 
 
 @pytest.mark.parametrize("host, origin, ok", [
@@ -155,7 +166,7 @@ def test_user_option_limits_logins():
 ])
 def test_origin_equals_host(host, origin, ok):
     headers = {"Host": host, "Origin": origin, "Content-Type": "application/json; charset=utf-8", **LOGIN}
-    assert (web.refusal("POST", headers, frozenset()) is None) is ok
+    assert (web.refusal("POST", headers, frozenset(), PORT) is None) is ok
 
 
 def test_post_needs_same_origin_and_json(server):
@@ -255,6 +266,9 @@ def test_no_new_worker_while_files_and_code_differ(server, web_copy):
     assert status == 503 and head["Cache-Control"] == "no-cache" and b"restart" in body
     assert ask(server, "GET", "/")[0] == 200
     (web_copy / "new.js").unlink()
+    assert ask(server, "GET", "/sw.js")[2] == good
+    for name in ("page.js~", ".page.js.swp", "notes.txt", ".DS_Store"):  # no part of a page
+        (web_copy / name).write_text("1")
     assert ask(server, "GET", "/sw.js")[2] == good
     (web_copy / "views.js").unlink()
     assert ask(server, "GET", "/sw.js")[0] == 503
@@ -472,6 +486,20 @@ def test_log_is_one_line_without_secrets(server, capfd):
     post(server, "/api/requests", [press("secret-id")])
     raw(server, b"nonsense\r\n\r\n")
     assert capfd.readouterr().err.splitlines() == ["GET /a\\x1b[31m 404", "POST /api/requests 200", "- - 400"]
+
+
+def test_polling_is_not_logged(server, home, capfd):
+    ask(server, "GET", "/api/bundle")  # 404: none yet
+    bundle_path().parent.mkdir(parents=True)
+    bundle_path().write_text("{}")
+    etag = ask(server, "GET", "/api/bundle?x=1")[1]["ETag"]
+    assert ask(server, "GET", "/api/bundle", headers={"If-None-Match": etag})[0] == 304
+    ask(server, "GET", "/api/state")
+    ask(server, "GET", "/api/state", headers={"Host": "evil.example"})
+    ask(server, "HEAD", "/api/state")
+    ask(server, "GET", "/theme.css")
+    assert capfd.readouterr().err.splitlines() == ["GET /api/bundle 404", "GET /api/state 403", "HEAD /api/state 200",
+                                                   "GET /theme.css 200"]
 
 
 def test_client_that_leaves_is_no_traceback(server, capfd):

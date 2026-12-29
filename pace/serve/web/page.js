@@ -845,7 +845,12 @@ dash.onData(() => {
   if (s.note && !s.send_notes.settings && !s.send_notes.request) out.push(['', s.note + ' Trying again.']);
   if (s.bundle_note) out.push(['', s.bundle_note + ' Trying again.']);
   if (s.storage_error) out.push(['tl-bad', String(s.storage_error)]);
-  (s.errors || []).forEach((e) => out.push(['tl-bad', String(e.message), commandOf(e.hint)]));
+  const told = new Set(); // an expired login fails every step in the same words
+  (s.errors || []).forEach((e) => {
+    const row = ['tl-bad', String(e.message), commandOf(e.hint)], key = JSON.stringify(row);
+    if (!told.has(key)) out.push(row);
+    told.add(key);
+  });
   // refused requests of activities that have no card
   const C = dash.data('carousel'), names = shoeNames(), ids = new Set(C.status === 'ok' ? C.data.map((a) => a.id) : []);
   if (C.status !== 'loading') refusedReqs().filter((r) => !isWeight(r) && !ids.has(String(r.params.activity_id))).forEach((r) => out.push(['tl-bad', refusedLine(r, names).textContent]));

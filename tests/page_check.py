@@ -519,11 +519,14 @@ async def check_errors(c: Check) -> None:
     await c.site.tell("status", {"errors": [
         {"step": "export", "code": "auth_required", "message": f"The Garmin login has expired. {EVIL}",
          "hint": f"Ask the user to run `{command}` in their own terminal."},
-        {"step": "sync", "code": "error", "message": "Another problem", "hint": None}]})
+        {"step": "sync", "code": "error", "message": "Another problem", "hint": None},
+        *({"step": step, "code": "auth_required", "message": "No valid tokens.", "hint": hint}
+          for step, hint in (("apply", "`first`"), ("sync", "`first`"), ("export", "`second`")))]})
     page = await c.open()
     await c.has(page, "#messages", "The Garmin login has expired. <img")
-    c.ok(await page.inner_text("#messages code") == command, "the command of the hint")
-    c.ok(await page.locator("#messages .tl-command").count() == 1, "a message without a command has none")
+    c.ok(await page.locator("#messages code").all_inner_texts() == [command, "first", "second"],
+         "the command of each hint, the same message and command once, and none without a hint")
+    c.ok((await page.inner_text("#messages")).count("No valid tokens.") == 2, "the text of a repeated message")
     c.ok("Ask the user" not in await page.inner_text("#messages"), "the hint's prose is for the coach")
     await c.has(page, "#rhr-card", "Data from ")
     c.ok(not await page.is_visible("#weight-card [data-stale]"), "a fresh section has no date")

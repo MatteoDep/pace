@@ -35,8 +35,8 @@ def _err(code, message="it failed", hint=None):
     return {"ok": False, "error": {"code": code, "http": None, "message": message, "hint": hint}}
 
 
-def _result(status, code=None, rid="r1"):
-    return {"id": rid, "op": "effort.set", "status": status, "code": code, "reason": None, "did": []}
+def _result(status, code=None, rid="r1", reason=None):
+    return {"id": rid, "op": "effort.set", "status": status, "code": code, "reason": reason, "did": []}
 
 
 def _dataset(**over):
@@ -393,6 +393,59 @@ def test_expired_login_keeps_requests_and_reports_the_hint(w):
     w.worker.ask_press()
     w.drain()
     assert w.errors() == []
+
+
+NOT_ATTEMPTED = "not attempted: an earlier request for the same target failed in this run"
+
+
+def test_press_that_keeps_failing_is_reported_until_a_run_without_it(w):
+    for rid in ("r1", "r2", "r3", "r4"):
+        _press(rid)
+    w.answers[APPLY] = _ok([_result("refused", "not_found", "r1", "No such activity"),
+                            _result("failed", None, "r2", NOT_ATTEMPTED),
+                            _result("failed", "endpoint_unavailable", "r3", "HTTP error (403)"),
+                            _result("failed", "network", "r4", "HTTP error (503)")])
+    w.worker.ask_press()
+    w.drain()
+    [error] = w.errors()
+    assert error == {"step": "apply", "code": "endpoint_unavailable", "hint": None,
+                     "message": "3 changes wait and will be tried again: HTTP error (403)"}
+    w.answers[APPLY] = _ok([_result("applied", rid=rid) for rid in ("r2", "r3", "r4")])
+    w.worker.ask_press()
+    w.drain()
+    assert w.errors() == []
+
+
+def test_deferred_presses_are_no_error(w):
+    _press()
+    w.answers[APPLY] = _ok([_result("failed", "deferred", reason="not attempted: Not sent: the budget is used up")])
+    w.worker.ask_press()
+    w.drain()
+    assert w.errors() == []
+
+
+def _stale(code, message):
+    return _dataset(stale=True, reason="error", error={"code": code, "message": message})
+
+
+@pytest.mark.parametrize("code, reason, export, shown", [
+    # the address in the text differs for each call, the outage is the same
+    ("network", "Connection issue: /a", _export(load=_stale("network", "Connection issue: /b")), ["apply"]),
+    ("network", "Connection issue: /a", _err("network", "Connection issue: /b"), ["apply"]),
+    ("internal", "KeyError: 'x'", _export(load=_stale("internal", "KeyError: 'x'")), ["apply"]),
+    ("internal", "KeyError: 'x'", _export(load=_stale("internal", "KeyError: 'y'")), ["apply", "export"]),
+    ("network", "HTTP error (503)", _export(load=_stale("rejected", "no")), ["apply", "export"]),
+])
+def test_same_problem_of_press_and_export_is_reported_once(w, code, reason, export, shown):
+    _press()
+    w.answers[APPLY], w.answers[EXPORT] = _ok([_result("failed", code, reason=reason)]), export
+    w.worker.ask_refresh()
+    w.drain()
+    assert [e["step"] for e in w.errors()] == shown
+    w.answers[APPLY] = _ok([_result("refused", "not_found")])
+    w.worker.ask_press()
+    w.drain()
+    assert [e["step"] for e in w.errors()] == ["export"]  # still true, and now the only one to say it
 
 
 def test_busy_is_not_reported(w):

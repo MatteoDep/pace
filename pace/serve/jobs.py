@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from pace.envelope import PaceError
+from pace.pagerequests import cut_reason
 from pace.recipe import bundle_path
 from pace.serve import pending
 
@@ -34,6 +35,8 @@ CHECK_S = 30
 STOP_S = 5
 #: Source states of `sync run` the athlete can do something about.
 SOURCE_ERRORS = ("auth_required", "not_logged_in", "error")
+#: Failures of Garmin or the way to it: two steps that meet one have the same problem, though the texts differ.
+OUTAGE_CODES = ("network", "rate_limited")
 #: -P: a folder named `pace` in the athlete folder must not be imported.
 PACE = [sys.executable, "-P", "-m", "pace"]
 
@@ -118,6 +121,11 @@ def _is_busy(err: dict[str, Any]) -> bool:
     return err["code"] == "internal" and "busy" in err["message"]
 
 
+def _same_problem(export: dict[str, Any], press: dict[str, Any]) -> bool:
+    return export["code"] == press["code"] and (export["code"] in OUTAGE_CODES
+                                                or export.get("cause") == press["cause"])
+
+
 class Worker:
     """Runs the asked jobs in one thread, and a refresh every hour. The lock is never held during a job, so
     `status` and the `ask_*` methods answer at once."""
@@ -175,9 +183,12 @@ class Worker:
         """What the page shows. `last_refresh` is when the last refresh was asked for, successful or not (after
         a restart, the time of the bundle file); it is not the age of the data."""
         with self._changed:
+            press = next((e for e in self._errors.get("apply", []) if "cause" in e), None)
+            errors = [(step, e) for step in STEPS for e in self._errors.get(step, [])
+                      if not (press and step == "export" and _same_problem(e, press))]
             last = None if self._attempt is None else self._time(self._attempt).isoformat(timespec="seconds")
             return {"running": self._running, "last_refresh": last,
-                    "errors": [{"step": step, **err} for step in STEPS for err in self._errors.get(step, [])]}
+                    "errors": [{"step": step, **{k: e[k] for k in ("code", "message", "hint")}} for step, e in errors]}
 
     def step(self) -> bool:
         """Run one job; False when nothing is due."""
@@ -240,7 +251,8 @@ class Worker:
     def _time(at: float) -> datetime:
         return datetime.fromtimestamp(at, timezone.utc)
 
-    # the jobs: each returns the errors to show after a run that went through, and raises when it did not
+    # the jobs: each returns the errors to show after a run that went through, and raises when it did not;
+    # `cause` is an error's text as Garmin's client gave it, for `_same_problem`
 
     def _pace(self, argv: list[str], stdin: str | None = None, timeout: float = JOB_TIMEOUT_S) -> Any:
         """The command's data; its error as PaceError, with the hint it gave."""
@@ -262,7 +274,14 @@ class Worker:
             self._retry_soon()
         # when this fails the requests wait on, and the next run answers "already applied"
         pending.settle(results, self._time(self._clock()))
-        return []
+        failed = [r for r in results if r["status"] == "failed"]
+        # without a code: not attempted, because of another one here
+        first = next((r for r in failed if r["code"] not in (None, "deferred")), None)
+        if first is None:
+            return []
+        wait = "1 change waits" if len(failed) == 1 else f"{len(failed)} changes wait"
+        return [{"code": first["code"], "message": f"{wait} and will be tried again: {first['reason']}", "hint": None,
+                 "cause": first["reason"]}]
 
     def _sync(self) -> list[dict[str, Any]]:
         result, errors = self._pace(["sync", "run"]), []
@@ -283,5 +302,6 @@ class Worker:
                 self._retry_soon()
             # deferred with reason "error": a foreach dataset whose parent was deferred
             if ds["stale"] and ds["reason"] == "error" and failure["code"] != "deferred":
-                errors.append({"code": failure["code"], "message": f"{name}: {failure['message']}", "hint": None})
+                errors.append({"code": failure["code"], "message": f"{name}: {failure['message']}", "hint": None,
+                               "cause": cut_reason(failure["message"])})
         return errors

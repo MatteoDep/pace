@@ -912,11 +912,14 @@ It starts without a Garmin login: the page then shows the error and the command 
 A failure to start prints the usual error envelope on stdout: a port that cannot be used or a bad option is `bad_args`, and no job has started then.
 SIGTERM, SIGHUP and Ctrl-C end the running job and exit 0, with nothing on stdout.
 stderr gets one line per request, `METHOD path status`, never a body, a header value or a login; an unexpected error adds its traceback.
+The 200 and 304 answers of `GET /api/state` and `GET /api/bundle`, which the page asks for all the time, are not logged.
 
 ### Access
 
 These are checked before anything else, for every method and path, and a request that fails one gets 403:
 - `Host`, without its port, is `localhost`, `127.0.0.1` or a name under `ts.net`.
+  A `ts.net` name with the port `pace serve` itself listens on is refused: Tailscale Serve sends its own port or none, so this is a browser on this computer that a forged DNS answer sent here, and its page could make up the login.
+  The port of `tailscale serve --https=` must therefore be another number than `--port`; 8443 is.
 - `Tailscale-User-Login` is set, and is one of the `--user` logins when any is given.
   Only a direct request from this computer needs none: `Host` is local and no header starts with `X-Forwarded-` or `Tailscale-`.
 - A `POST` has `Content-Type: application/json`, an `Origin` with the host and port of `Host`, and no `Transfer-Encoding`.
@@ -944,7 +947,7 @@ Run one server per athlete folder.
 
 | Route | Answer |
 |---|---|
-| `GET /` and the page's files | the file; any other path is 404. `sw.js` gets its version filled in for each request, a hash of all the page's files; it is 503 while the files in `web/` are not the ones the running server knows |
+| `GET /` and the page's files | the file; any other path is 404. `sw.js` gets its version filled in for each request, a hash of all the page's files; it is 503 while one of them is missing or `web/` holds an unknown `.html`, `.js`, `.css`, `.json` or `.png` file (updated under a running server) |
 | `GET /api/state` | `{"settings", "waiting", "outcomes", "bundle", "storage_error", "running", "last_refresh", "errors"}` |
 | `GET /api/bundle` | the bundle file with an `ETag`, gzipped when accepted; 304 when `If-None-Match` holds the tag, 404 when there is no bundle yet |
 | `POST /api/requests` | a JSON list of `{"id", "at", "op", "params"}` -> `{"results": [{"id", "status", "reason"}]}`, status `waiting`, `applied` or `refused`; the waiting ones are saved, and applied next |
@@ -953,6 +956,9 @@ Run one server per athlete folder.
 
 In the state, `settings` is `{"weight_days", "gear", "units"}`, `waiting` and `outcomes` are the lists of Waiting requests above, and `bundle` is the bundle's `ETag` or null.
 `running` is the step under way (`apply`, `sync`, `export`) or null, `last_refresh` is when the last refresh was asked for (ISO, UTC) or null, and `errors` lists `{"step", "code", "message", "hint"}`.
+When a run of `requests apply` leaves requests `failed`, `errors` has one `apply` row with the code and reason of the first one that Garmin or an error failed (not a "not attempted" or `deferred` one), until a run without such a failure.
+An `export` error of the same problem is left out next to it: the same code, and the same reason unless the code is `network` or `rate_limited`.
+The page shows errors with the same message and command once.
 A damaged waiting file or diary puts its message in `storage_error` and leaves its part empty or at the defaults.
 
 Errors are plain text:
