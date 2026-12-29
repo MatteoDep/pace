@@ -879,7 +879,8 @@ It also counts only when it comes at least 6 hours after the request's previous 
 `endpoint_unavailable` (a 403, or a 400 on a read) counts like a 5xx instead of refusing at once, because Garmin's edge sometimes answers a passing 403.
 A request that has kept failing for 7 days (host local dates) is refused at its next failure, whatever its failures were, so a request Garmin never answers cannot hold up the requests behind it for good.
 When more than 48 hours lie between two of its logged failures in a row, or between the last one and the present one, the 7 days start again at the later one: the computer was off, and nothing was tried.
-A clock set back does not start them again, and the counted attempts stay as they are.
+Where `requests apply` runs less often than that, only the counted attempts end a request.
+Setting the clock back does not start the days again, and the counted attempts stay as they are.
 After a request fails, later requests in the same run for the same target (the activity's shoe, its RPE, its feel, or the weigh-in date) are `failed` "not attempted" and not logged, so an older press never lands after a newer one.
 `did` keeps the writes that landed before a failure: a `shoe.set` whose unlink failed lists its link, and its retry only unlinks.
 An unexpected error inside one request makes it `failed` with `internal`; the other requests still run.

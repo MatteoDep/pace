@@ -459,3 +459,34 @@ Not for a subagent: it uses the real Garmin account, changes this computer's ser
 - [ ] Watch two hourly refreshes: `calls` in the export summary, and `expires_at` of the stored token in the future.
 - [ ] The athlete checks on the phone: a press reaches Garmin; a press made offline arrives later; the page opens with the server stopped; an hourly refresh ran by itself.
 - [ ] Then, and only then: `/dash` a last time, `pace diary set dashboard.url <address>`, and delete the old artifact (approved on condition that the switch works).
+
+## Execution notes
+
+Tasks 1 to 10 were built and reviewed one by one, then the whole branch was reviewed and one round of fixes made.
+Where this plan and `docs/CONTRACT.md` differ, the contract describes the code.
+
+Decided during the build:
+
+- `requests apply`: a failure counts as an attempt only 6 hours after the last counted one, and the 7 days until a request is given up start again after 48 hours without a failure.
+  With the server's quick retries the old rules dropped a press after 20 minutes of a Garmin outage, or after two tries when the computer had been off for a week.
+- After a network failure the next refresh comes after 10 minutes, then 20, 40 and 60, and after 10 again once a refresh went well.
+- All four users of the `get_activity` cache key share the short lifetime of recent activities, not only the two this plan names.
+- A section with failed days keeps its earlier time, as one with failed children does.
+- The page sends at most 50 presses at once, and drops a press only on its own result: 400, 403, 404, 413 and 503 keep it.
+- A settings change made offline wins over a newer one of the coach, as the design says.
+- A new version of the page never reloads over unsaved input.
+  When Chrome holds it back, the page asks 5 times, reloads once, and else takes it at a later open.
+- `sw.js` is 503 while page files are missing or unknown to the running server, so a phone never takes half an update.
+- A `ts.net` name on the server's own port is refused, because only a forged DNS answer leads there.
+- A refused press is tracked by `checkin.last`, so the coach may tell it twice.
+
+Known and left:
+
+- A coach's read of an activity that overlaps the server's write can put the old value back into the cache for some minutes.
+- A `pace` process that hangs with a lock stops the refresh without a message; "Data as of" stays right.
+- An activity that arrives with an older start than the newest one shows its shoe up to 6 hours late.
+- A forged DNS answer is not caught with `pace serve --port 80`.
+- Without `activity_effort` in a custom recipe, an applied RPE goes back to "Not set" on the page.
+- `parse_layout` messages do not name the wrong key, and a title of spaces is accepted.
+
+To check on the real phone and tailnet: the access rules behind Tailscale Serve, the background send of Chrome with the page closed, the wake from sleep under WSL, the Garmin calls of a day with the server running, and whether the default shoe is linked when a new activity first shows.

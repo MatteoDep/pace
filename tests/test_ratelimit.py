@@ -163,7 +163,7 @@ def test_two_real_processes_never_pass_the_cap(db) -> None:
 
 
 def test_hour_limit_without_budget_raises_at_once(db) -> None:
-    _seed(db, *[1800.0] * 100)
+    _seed(db, *[1770.0] * 100)  # free in 1830 s: a slow machine still reads 31 min
     t0 = time.monotonic()
     with pytest.raises(BudgetExhausted, match=r"^the limit of 100 calls an hour is reached; free again in 31 min$"):
         asyncio.run(_shared().acquire())
