@@ -410,7 +410,7 @@ RPE and feel are read with `get_activity` for every activity in the range: one G
 `--no-effort` skips them and leaves `rpe` and `feel` null.
 An activity whose `get_activity` call fails also gets `rpe` and `feel` null; the command still succeeds, and `data.effort_error` is `{"code", "message"}` of the first failure (absent when none failed).
 With `effort_error`, a null `rpe` or `feel` does not mean that the value is missing on Garmin.
-A `deferred` failure stops the effort reads, so every later activity has them null too; after any other failure they go on.
+The reads go on after a failure, `deferred` included, so activities whose detail is cached keep their values.
 
 ### Push and unpush
 
@@ -445,7 +445,7 @@ The envelope is `ok: false` with the first error only when every session failed 
 If the session vanished from the file during the push (`not_found`, hint `pace plan show`), or saving after a landed upload failed, the result is an error whose `garmin` carries the landed ids and whose hint names the `pace workout delete` call that cleans up.
 If only the save after the schedule failed, the workout id is already recorded and the hint says to push again, which replaces it.
 Any error outside the Garmin calls, such as an unreadable `plan.json`, fails that session only; the results already collected are kept.
-When the upload of a re-push is `deferred`, the old workout is already deleted: the hint says so and to push the session again, and that push needs no `--force`.
+When the upload of a re-push fails, the old workout is already deleted: whatever the code, the hint also says so and to push the session again, and that push needs no `--force`.
 A `network` or `internal` error on the upload is ambiguous, so its hint says to look for the `pace: <name>` workout in `pace workout list` before retrying; an upload response without `workoutId`, or a schedule response without `workoutScheduleId`, is an `internal` error.
 
 `--dry-run` takes no lock, makes no network call and changes no file; `data.dry_run` is true and each result lists the steps it would run with their exact payloads (the schedule path shows `{workout_id}` for the id the upload would return).

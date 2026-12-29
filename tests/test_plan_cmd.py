@@ -204,23 +204,26 @@ def test_status_survives_one_failed_effort_fetch(status_api, monkeypatch) -> Non
     assert data["effort_error"] == {"code": "network", "message": "boom"}
 
 
-def test_status_stops_at_a_deferred_effort_read_and_says_so(status_api, monkeypatch) -> None:
+def test_status_keeps_cached_efforts_after_a_deferred_read(status_api, monkeypatch) -> None:
     from pace.api import ApiError
+
+    deferring = False
 
     async def safe_call(method, *args, **kwargs):
         status_api["calls"].append((method, args, kwargs))
         if method == "get_activities_by_date":
             return True, status_api["rows"], None
-        if args[0] == 11:
-            return False, None, ApiError("deferred", "Not sent: the limit of 100 calls an hour is reached")
+        if deferring:
+            return False, None, ApiError("deferred", f"Not sent: {args[0]}")
         return True, {"activityId": args[0], "summaryDTO": {"directWorkoutRpe": 60, "directWorkoutFeel": 75}}, None
 
     monkeypatch.setattr("pace.commands._helpers.safe_call", safe_call)
     today = date.today().isoformat()
+    status_api["rows"] = [_row(12, today)]
+    _run("status", "--past", "1", "--ahead", "0")  # caches 12; another range, so the list is read again below
+    deferring = True
     status_api["rows"] = [_row(i, today) for i in (10, 11, 12)]
     data = _run("status", "--past", "0", "--ahead", "0")["data"]
-    assert [args[0] for method, args, _ in status_api["calls"] if method == "get_activity"] == [10, 11]
-    un = {u["activity_id"]: u["rpe"] for u in data["days"][0]["unplanned"]}
-    assert un[10] is not None and un[11] is None and un[12] is None
-    assert data["effort_error"] == {"code": "deferred",
-                                    "message": "Not sent: the limit of 100 calls an hour is reached"}
+    un = {u["activity_id"]: (u["rpe"], u["feel"]) for u in data["days"][0]["unplanned"]}
+    assert un[10] == un[11] == (None, None) and None not in un[12]
+    assert data["effort_error"] == {"code": "deferred", "message": "Not sent: 10"}  # the first failure

@@ -409,15 +409,21 @@ def test_repush_after_garmin_side_delete(fake_api) -> None:
     assert _session(sid)["garmin"] == {"workout_id": 78, "schedule_id": 10}
 
 
-def test_upload_deferred_after_the_delete_says_push_again(fake_api) -> None:
+_REMOVED = "old workout was removed from the watch"
+
+
+@pytest.mark.parametrize("code, advice", [
+    ("deferred", "after the time given in the message"), ("rejected", "Fix the input"),
+    ("network", "`pace workout list`"), ("internal", "`pace workout list`"), ("rate_limited", "Wait 60 s")])
+def test_failed_upload_after_the_delete_says_push_again(fake_api, code, advice) -> None:
     (sid,) = _add(_s())
     _push([sid])
     fake_api["calls"].clear()
-    fake_api["fail"]["upload"] = ApiError("deferred", "Not sent: the limit of 100 calls an hour is reached")
+    fake_api["fail"]["upload"] = ApiError(code, "boom")
     r = _push([sid], force=True)["results"][0]
-    assert not r["ok"] and r["error"]["code"] == "deferred" and [st["step"] for st in r["steps"]] == ["delete"]
-    assert "old workout was removed from the watch" in r["error"]["hint"]
-    assert f"`pace plan push {sid}`" in r["error"]["hint"]
+    assert not r["ok"] and r["error"]["code"] == code and [st["step"] for st in r["steps"]] == ["delete"]
+    hint = r["error"]["hint"]
+    assert _REMOVED in hint and advice in hint and f"`pace plan push {sid}`" in hint
     assert _session(sid)["garmin"] is None and _session(sid)["status"] == "planned"
     fake_api["calls"].clear()
     fake_api["fail"].clear()
@@ -425,12 +431,21 @@ def test_upload_deferred_after_the_delete_says_push_again(fake_api) -> None:
     assert r["ok"] and _kinds(fake_api) == ["upload", "schedule"] and _session(sid)["status"] == "pushed"
 
 
-def test_first_upload_deferred_claims_no_removal(fake_api) -> None:
+def test_upload_without_an_id_after_the_delete_says_push_again(fake_api) -> None:
     (sid,) = _add(_s())
-    fake_api["fail"]["upload"] = ApiError("deferred", "Not sent: the limit of 100 calls an hour is reached")
+    _push([sid])
+    fake_api["resp"]["upload"] = {}
+    hint = _push([sid], force=True)["results"][0]["error"]["hint"]
+    assert _REMOVED in hint and "`pace workout list`" in hint and f"`pace plan push {sid}`" in hint
+
+
+@pytest.mark.parametrize("code", ["deferred", "rejected", "network"])
+def test_failed_first_upload_claims_no_removal(fake_api, code) -> None:
+    (sid,) = _add(_s())
+    fake_api["fail"]["upload"] = ApiError(code, "boom")
     with pytest.raises(PaceError) as exc:
         _push([sid])
-    assert exc.value.code == "deferred" and "removed" not in exc.value.hint
+    assert exc.value.code == code and "removed" not in exc.value.hint
 
 
 def test_404_delete_still_invalidates(fake_api) -> None:

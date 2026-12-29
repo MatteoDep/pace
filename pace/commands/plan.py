@@ -127,8 +127,6 @@ def status(from_: str | None = typer.Option(None, "--from", help="Range start; d
                                                              ttl=_ACTIVITY_TTL, tracker=tracker, refresh=no_cache))
                     except PaceError as err:  # an unreadable activity leaves its rpe and feel null, not the whole call
                         effort_error = effort_error or {"code": err.code, "message": err.message}
-                        if err.code == "deferred":  # the call limit or the budget: every later read would be too
-                            break
                         continue
                     effort[a["activityId"]] = {"rpe": full.get("rpe"), "feel": full.get("feel")}
         finally:

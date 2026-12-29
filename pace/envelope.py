@@ -29,7 +29,7 @@ HINTS: dict[str, str] = {
                " For writes, verify with the matching read before retrying.",
     "deferred": "The call or time budget of `pace export` or `pace requests apply` ran out,"
                 " or the shared hourly or daily call limit is reached, or Garmin throttled"
-                " or did not answer earlier in the run; nothing was sent to Garmin."
+                " or did not answer earlier in the run; this call was not sent to Garmin."
                 " A run with a budget continues at its next run;"
                 " repeat any other command after the time given in the message.",
     "internal": "Unexpected. Re-run with --verbose for cache/fetch logs and report the message.",

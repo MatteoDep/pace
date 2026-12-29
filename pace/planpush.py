@@ -141,30 +141,29 @@ async def _push_one(sid: int, *, dry_run: bool, force: bool, today: date) -> dic
         return {**res, "action": "skipped"}
     res["action"] = "pushed"
     snap = {"date": s["date"], "workout": copy.deepcopy(s["workout"])}
-    replacing = s["garmin"] is not None
+    removed = False
     try:
-        if replacing:
+        if s["garmin"] is not None:
             await _step(res, "delete", delete_spec(s["garmin"]["workout_id"]), dry_run=dry_run, missing_ok=True)
             if not dry_run:
+                removed = True
                 res["garmin"] = None
                 _save(res, sid, _clear)
         dsl = {**copy.deepcopy(s["workout"]), "name": _workout_name(s["workout"]["name"])}
         try:
             workout_id = await _step(res, "upload", upload_spec(dsl), dry_run=dry_run)
+            if workout_id is None and not dry_run:
+                raise PaceError("internal", "upload response carries no workoutId")
         except PaceError as exc:
-            if exc.code == "deferred" and replacing:
-                raise PaceError(exc.code, exc.message, exc.http,
-                                "The old workout was removed from the watch and the new one was not sent: run "
-                                f"`pace plan push {sid}` again after the time given in the message.") from None
-            if exc.code not in ("network", "internal"):
-                raise
-            raise PaceError(exc.code, exc.message, exc.http,
-                            f"The upload may have landed: check `pace workout list` for {dsl['name']!r} "
-                            "and delete it before retrying.") from None
+            hint = exc.hint
+            if exc.code in ("network", "internal"):
+                hint = (f"The upload may have landed: check `pace workout list` for {dsl['name']!r} "
+                        "and delete it before retrying.")
+            if removed:
+                hint = (f"The old workout was removed from the watch. {hint or ''} "
+                        f"Then push the session again: `pace plan push {sid}`.")
+            raise PaceError(exc.code, exc.message, exc.http, hint) from None
         if not dry_run:
-            if workout_id is None:
-                raise PaceError("internal", "upload response carries no workoutId",
-                                hint=f"Check `pace workout list` for {dsl['name']!r} and delete it if present.")
             res["garmin"] = {"workout_id": workout_id, "schedule_id": None}
 
             def uploaded(x: dict[str, Any]) -> None:
