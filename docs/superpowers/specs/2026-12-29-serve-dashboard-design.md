@@ -70,7 +70,7 @@ It is listed in `pace schema` as not exportable, and the coach never starts it.
 
 ### Jobs
 
-One worker runs one job at a time, each as a `pace` subprocess with no stdin prompt, no terminal, and the server's resolved data directory and token store passed explicitly.
+One worker runs one job at a time, each as a `pace` subprocess with no stdin prompt, no terminal, in the server's own directory and environment, from which it finds the same data directory and login.
 Subprocesses are needed because `pace export` redirects the whole process's stdout, and they pick up code changes without a restart.
 Timeouts are those of `/dash`: 5 minutes for sync and apply, 10 for export.
 
@@ -89,7 +89,8 @@ Refreshing every hour, each job in its own process, exposes four things in today
 - **The activities of each shoe are cached for 5 minutes,** so 7 shoes cost 7 calls an hour for lists that rarely change. They are cached for 6 hours; a shoe change made through `pace` already clears them.
 - **An activity's details are cached for a day,** so an RPE entered on the watch or in the app after the first refresh shows up a day late. An activity that started less than 48 hours ago is cached for 10 minutes instead.
 
-"Data as of" shows the time of the last refresh, and a section whose cached data is older than its usual lifetime allows is marked as old (`cache_oldest_age_s` is already in the bundle).
+"Data as of" shows the time of the oldest section, so a refresh that failed in part never makes old rows look new.
+Today a section built from several calls gets the new time even when its calls failed and the old rows were kept; the export keeps the old time then.
 
 ### Presses
 
@@ -155,7 +156,8 @@ A new kind of chart or a new design is a change to the page's code in the `pace`
 ### On the phone
 
 The page installs as an app (manifest and service worker).
-The service worker tries the computer first and, after 3 seconds without an answer, uses its copy of the page, the state and the bundle.
+It opens at once from its copies of the page and the data, then asks the computer for newer data.
+Without an answer in 3 seconds it counts as offline.
 An offline page says so and shows the time of its data.
 Presses and settings changes are kept in the browser's storage (IndexedDB, which the service worker can read too) until the server confirms it saved them.
 They are sent at the first of these that reaches the computer:
@@ -195,6 +197,7 @@ The copy holds training, weight and heart rate data; clearing the site's data in
 
 With a served page, the coach skips the store documents, uploads and page checks.
 At the end of a check-in or a batch of plan edits it only runs `pace export`, and the page shows the new file.
+Two exports never run at once: the second waits, so an older one cannot overwrite a newer one.
 At session start settings are already in the diary, and the coach runs `pace requests list`: a press still waiting is taken into account in the run review, and a refused one is told once.
 `/dash` on such a folder runs `pace sync run` and `pace export`, and says the server does this by itself.
 
@@ -210,7 +213,7 @@ Until then the old page stays in use as today.
 - Garmin login expired: the last bundle stays, the page shows the command from the error's `hint`, and requests keep waiting.
 - A rides source that needs a login: shown the same way; the rest goes on.
 - "busy" from apply or sync (a coach session is running it): retried at the next run, not shown.
-- A stale section: its time is shown on it, except when `reason` is `deferred`, as today.
+- A stale section: its time is shown on it, whatever the reason.
 - A job past its timeout is stopped, and shown as the last refresh's error.
 
 ## Tests and docs
