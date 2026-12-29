@@ -27,9 +27,11 @@ from pace.serve import pending
 HOST = "127.0.0.1"
 MAX_BODY = 64 * 1024
 WEB_DIR = Path(__file__).parent / "web"
-#: Every file of the page and its type; nothing else on disk is ever served.
-WEB_FILES = {"index.html": "text/html; charset=utf-8"}
 TEXT, JSON = "text/plain; charset=utf-8", "application/json"
+_CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
+#: Every file of the page and its type; nothing else on disk is ever served.
+WEB_FILES = {"index.html": "text/html; charset=utf-8", "theme.css": _CSS, "page.css": _CSS, "d3.min.js": _JS,
+             "dash.js": _JS, "page.js": _JS, "views.js": _JS, "LICENSE-d3": TEXT}
 SECURITY = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",

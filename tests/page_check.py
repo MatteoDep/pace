@@ -1,0 +1,641 @@
+"""Checks the dashboard page of `pace serve` in a real browser. Run by hand, pytest does not collect it:
+
+    uvx --no-config --with playwright python tests/page_check.py --python .venv/bin/python [--shots DIR]
+
+Each check has its own server, a subprocess of --python on a free port with an empty temporary PACE_HOME and a
+fake worker, so nothing reaches Garmin. The bundle is made up: synthetic ids, invented names. Needs Google Chrome,
+or the Chromium of the installed Playwright. With --shots it also saves screenshots.
+"""
+
+import argparse
+import asyncio
+import json
+import math
+import os
+import sys
+import tempfile
+import time
+from collections.abc import Callable
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+SHOES = {f"{n:032x}": name for n, name in ((1, "Road One"), (2, "Trail Two"), (3, "Old Three"))}
+SHOE_A, SHOE_B, _ = SHOES
+RUN, RIDE = 1001, 1002
+#: Runs script if it ever reaches the page as markup.
+EVIL = '<img src=x onerror="window.__xss=1">'
+WAIT_S = 12
+
+
+# --- the server side, in the interpreter of --python ----------------------------------------
+
+def serve(port: int) -> None:
+    """Serve on `port`; each line on stdin is a JSON command, answered by a line on stdout."""
+    import threading
+
+    from pace.serve import http, pending
+
+    class FakeWorker:
+        doc: dict[str, Any] = {"running": None, "last_refresh": None, "errors": []}
+        refreshes: list[int | None] = []
+
+        def ask_press(self) -> None:
+            pass
+
+        def ask_refresh(self, if_older_than_s: int | None = None) -> bool:
+            self.refreshes.append(if_older_than_s)
+            return if_older_than_s is None
+
+        def status(self) -> dict[str, Any]:
+            return self.doc
+
+    worker = FakeWorker()
+    server = http.make_server(port, worker, frozenset())
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    print(server.server_port, flush=True)
+    for line in sys.stdin:
+        name, value = json.loads(line)
+        out: Any = None
+        if name == "status":
+            worker.doc = {**worker.doc, **value}
+        elif name == "settle":
+            out = pending.settle(value, datetime.now(timezone.utc))
+        elif name == "pending":
+            out = pending.load()
+        elif name == "refreshes":
+            out = worker.refreshes
+        print(json.dumps(out), flush=True)
+
+
+class Site:
+    """One server and its data directory."""
+
+    def __init__(self, python: str, folder: Path) -> None:
+        self.python, self.folder, self.port = python, folder, 0
+        self.bundle_path = folder / "home" / "dashboard" / "bundle.json"
+        self.bundle_path.parent.mkdir(parents=True)
+        self.proc: asyncio.subprocess.Process | None = None
+
+    async def start(self) -> None:
+        env = {**os.environ, "PACE_HOME": str(self.folder / "home"), "HOME": str(self.folder), "PYTHONPATH": str(ROOT)}
+        with (self.folder / "server.log").open("ab") as log:
+            self.proc = await asyncio.create_subprocess_exec(
+                self.python, str(Path(__file__).resolve()), "--serve", str(self.port), cwd=self.folder, env=env,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log)
+        line = await self._line()
+        self.port = int(line)
+
+    async def stop(self) -> None:
+        if self.proc is not None and self.proc.returncode is None:
+            self.proc.kill()
+            await self.proc.wait()
+
+    async def _line(self) -> bytes:
+        line = await self.proc.stdout.readline()
+        if not line:
+            raise RuntimeError("the server stopped: " + (self.folder / "server.log").read_text()[-2000:])
+        return line
+
+    async def tell(self, name: str, value: Any = None) -> Any:
+        self.proc.stdin.write(json.dumps([name, value]).encode() + b"\n")
+        await self.proc.stdin.drain()
+        return json.loads(await self._line())
+
+    def write(self, bundle: dict[str, Any] | str) -> None:
+        """Replace the bundle as `pace export` does: a new file, renamed."""
+        new = self.bundle_path.with_suffix(".new")
+        new.write_text(bundle if isinstance(bundle, str) else json.dumps(bundle), encoding="utf-8")
+        new.replace(self.bundle_path)
+
+    async def settle(self, status: str, reason: str | None = None) -> None:
+        """Finish every waiting request, as a `pace requests apply` run does."""
+        waiting = (await self.tell("pending"))["waiting"]
+        await self.tell("settle", [{"id": r["id"], "status": status, "reason": reason} for r in waiting])
+
+
+# --- the made-up bundle ---------------------------------------------------------------------
+
+def stamp(hours: float = 0) -> str:
+    return (datetime.now().astimezone() + timedelta(hours=hours)).isoformat(timespec="seconds")
+
+
+def iso(days: int) -> str:
+    return (date.today() + timedelta(days=days)).isoformat()
+
+
+def _load_rows() -> list[dict[str, Any]]:
+    monday, rows = -date.today().weekday(), []
+    for sport, k in (("running", 1.0), ("all", 1.6)):
+        for w in range(-12, 5):
+            km = k * (38 + 9 * math.sin(w))
+            done = km if w < 0 else km * 0.4 if w == 0 else 0
+            row = {"table": "week", "week": f"w{w}", "start": iso(monday + 7 * w), "sport": sport}
+            for name, value in (("actual", done), ("projected", km), ("remaining", km - done)):
+                row |= {f"{name}_km": value, f"{name}_elev_m": value * 9, f"{name}_hours": value / 10}
+            rows.append(row)
+        for d in range(monday - 84, monday + 35):
+            km = k * (38 + 9 * math.sin(d / 7))
+            rows.append({"table": "day", "date": iso(d), "sport": sport, "projected": d > 0, "rolling7_km": km,
+                         "rolling7_elev_m": km * 9, "rolling7_hours": km / 10})
+    rows.append({"table": "next", "date": iso(1), "title": "Tempo in the park", "intensity": "moderate",
+                 "duration_s": 3000, "distance_m": 9000})
+    return rows
+
+
+def _plan_rows() -> list[dict[str, Any]]:
+    rows = []
+    for d in range(-7, 35):
+        sessions = [] if d % 3 == 0 else [{
+            "id": f"s{d}", "title": "Easy run" if d % 3 == 1 else "Hill repeats", "sport": "running",
+            "intensity": "easy" if d % 3 == 1 else "hard", "status": "done" if d < 0 else "planned",
+            "target": {"duration_s": 2700, "distance_m": 8000},
+            "actual": {"duration_s": 2760, "distance_m": 8100} if d < 0 else None}]
+        ride = [{"activity_id": 2000 + d, "sport": "cycling", "type": "cycling", "duration_s": 3600, "distance_m": 25000}]
+        rows.append({"date": iso(d), "sessions": sessions, "unplanned": ride if d < 0 and d % 3 == 0 else []})
+    return rows
+
+
+def _activity(i: int, name: str, kind: str, distance: float, seconds: float) -> dict[str, Any]:
+    return {"id": i, "name": name, "type": kind, "start": f"{iso(RUN - i)} 07:15:00", "duration_s": seconds,
+            "distance_m": distance, "avg_hr": 141, "elev_gain_m": 120, "avg_speed_mps": distance / seconds}
+
+
+def make_bundle(rpe: int = 4, shoe: str = SHOE_A, **meta: dict[str, Any]) -> dict[str, Any]:
+    """A bundle generated now; `meta` changes the meta of a dataset: activity_effort={"stale": True}."""
+    rows = {
+        "load": _load_rows(),
+        "rhr": [{"date": iso(d), "rhr": 47 + (d * 7) % 5} for d in range(-60, 1)],
+        "weight": [{"date": iso(d), "weight_g": 70000 + 400 * math.sin(d)} for d in range(-60, 1, 7)],
+        "race_predictions": [{"date": iso(d), "t5k_s": 1320 - d, "t10k_s": 2760 - 2 * d, "half_s": 6100 - 3 * d,
+                              "marathon_s": 12900 - 5 * d} for d in range(-60, 1)],
+        "fitness_age": [{"date": iso(d), "fitness_age": 31.4 - d / 50, "achievable": 29.0, "age": 40}
+                        for d in range(-56, 1, 7)],
+        "activities": [_activity(RUN, "Morning loop", "running", 10240, 3120),
+                       _activity(RIDE, "Lake ride", "cycling", 42000, 5400),
+                       _activity(1003, "Forest trail", "trail_running", 14500, 5700),
+                       _activity(1004, "Evening walk", "walking", 5200, 3500)],
+        "shoes": [{"uuid": u, "name": n, "type": "Shoes", "status": "retired" if n == "Old Three" else "active"}
+                  for u, n in SHOES.items()],
+        "shoe_activities": [{"activity_id": RUN, "start": iso(0), "parent.uuid": shoe},
+                            {"activity_id": 1003, "start": iso(-2), "parent.uuid": SHOE_B}],
+        "activity_effort": [{"parent.id": RUN, "rpe": rpe, "feel": "normal"},
+                            {"parent.id": 1003, "rpe": 7, "feel": "strong"}],
+        "plan": _plan_rows(),
+        "plan_blocks": [{"id": "b1", "name": "Base block", "phase": "base", "start": iso(-30), "end": iso(40)}],
+    }
+    sections = {name: {"rows": r, "meta": {"generated": stamp(), "stale": False, "error": None, "errors": [],
+                                           **meta.get(name, {})}} for name, r in rows.items()}
+    return {"meta": [{"label": "Generated", "value": stamp()}], "datasets": sections}
+
+
+# --- the checks -----------------------------------------------------------------------------
+
+class Check:
+    """What a check gets: its site, `open` for pages that are watched, and `ok` to note a failure."""
+
+    def __init__(self, name: str, browser: Any, site: Site, shots: Path | None) -> None:
+        self.name, self.browser, self.site, self.shots = name, browser, site, shots
+        self.failures: list[str] = []
+        self.expect_errors = False  # a server that is down, or an error answer, is an error in the console too
+        self.contexts: list[Any] = []
+
+    def ok(self, good: Any, message: str) -> None:
+        if not good:
+            self.failures.append(message)
+
+    def _console(self, message: Any) -> None:
+        icon = message.location.get("url", "").endswith("/favicon.ico")  # Chrome asks for it, the page has none
+        expected = "Failed to load resource" in message.text and (self.expect_errors or icon)
+        self.ok(message.type not in ("error", "warning") or expected, f"console {message.type}: {message.text}")
+
+    async def open(self, scheme: str = "light", width: int = 390, routes: dict[str, Callable] | None = None) -> Any:
+        ctx = await self.browser.new_context(color_scheme=scheme, viewport={"width": width, "height": 844},
+                                             has_touch=width < 600, is_mobile=width < 600, device_scale_factor=2)
+        self.contexts.append(ctx)
+        ctx.set_default_timeout(WAIT_S * 1000)
+        await ctx.add_init_script("window.__csp = []; addEventListener('securitypolicyviolation', "
+                                  "(e) => window.__csp.push(e.violatedDirective + ' ' + e.blockedURI));")
+        page = await ctx.new_page()
+        origin = f"http://127.0.0.1:{self.site.port}/"
+        page.on("pageerror", lambda err: self.failures.append(f"page error: {err}"))
+        page.on("console", self._console)
+        page.on("request", lambda r: self.ok(r.url.startswith(origin), f"request to another host: {r.url}"))
+        for path, handler in (routes or {}).items():
+            await page.route("**" + path, handler)
+        await page.goto(origin)
+        return page
+
+    async def close(self) -> None:
+        for ctx in self.contexts:
+            for page in ctx.pages:
+                csp, xss = await page.evaluate("[window.__csp, window.__xss ?? null]")
+                self.ok(not csp and xss is None, f"policy violations {csp}, script from data: {xss}")
+            await ctx.close()
+
+    async def until(self, page: Any, js: str, what: str) -> bool:
+        """Wait until the JS expression holds; `what` is the failure's text."""
+        end = time.monotonic() + WAIT_S
+        while not await page.evaluate(f"!!({js})"):  # not wait_for_function: the page's policy forbids its eval
+            if time.monotonic() > end:
+                self.failures.append(f"never happened: {what}")
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
+    async def has(self, page: Any, selector: str, text: str) -> bool:
+        js = f"(document.querySelector({json.dumps(selector)})?.innerText || '').includes({json.dumps(text)})"
+        return await self.until(page, js, f"{selector} shows {text!r}")
+
+    async def lacks(self, page: Any, selector: str, text: str) -> bool:
+        js = f"!(document.querySelector({json.dumps(selector)})?.innerText || '').includes({json.dumps(text)})"
+        return await self.until(page, js, f"{selector} no longer shows {text!r}")
+
+
+CARD = f"#act-{RUN}"
+LOADED = f"document.querySelector('{CARD}') && document.querySelector('[data-draw=chart] svg')"
+SIDEWAYS = "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+#: Makes the page ask for the state at once, as when it comes back to the front.
+FRONT = "document.dispatchEvent(new Event('visibilitychange'))"
+
+
+async def press(page: Any, name: str, value: str) -> None:
+    await page.select_option(f"{CARD} [data-c={name}]", value)
+    await page.click(f"{CARD} [data-c=send]")
+
+
+def look(scheme: str, width: int) -> Callable:
+    async def check(c: Check) -> None:
+        c.site.write(make_bundle())
+        page = await c.open(scheme, width)
+        if not await c.until(page, LOADED, "the page is drawn"):
+            return
+        empty = await page.evaluate("""[...document.querySelectorAll('[data-draw]')].filter((e) => e.getClientRects().length
+            && !e.querySelector('svg') && ['', '-'].includes(e.textContent.trim())).map((e) => e.dataset.draw)""")
+        c.ok(not empty, f"empty drawings: {empty}")
+        c.ok(await page.locator("[data-draw]").count() >= 18, "drawings are missing from the page")
+        c.ok(not await page.evaluate(SIDEWAYS), "the page scrolls sideways")
+        broken = await page.evaluate("""[...document.querySelectorAll('svg *')].filter((e) => [...e.attributes].some((a) =>
+            /NaN|undefined/.test(a.value))).length + document.querySelectorAll('.tl-fail').length""")
+        c.ok(not broken, "a drawing failed or has NaN in it")
+        dark = await page.evaluate("getComputedStyle(document.body).backgroundColor") == "rgb(25, 25, 25)"
+        c.ok(dark is (scheme == "dark"), "the page does not follow the color scheme")
+        undefined = await page.evaluate("""[...document.styleSheets].flatMap((s) => [...s.cssRules])
+            .flatMap((r) => r.cssText.match(/var\\(--[\\w-]+/g) || []).map((v) => v.slice(4))
+            .filter((v) => !getComputedStyle(document.querySelector('.tl')).getPropertyValue(v))""")
+        c.ok(not undefined, f"undefined variables: {set(undefined)}")
+        if c.shots:
+            await page.screenshot(path=c.shots / f"new-{scheme}-{width}.png", full_page=True)
+        before = await page.inner_text("[data-draw=week-actual]")
+        await page.click("[data-metric=hours]")
+        after = await page.inner_text("[data-draw=week-actual]")
+        c.ok(before.endswith("km") and after.endswith("h"), f"the metric button: {before} -> {after}")
+        await page.reload()
+        await c.until(page, LOADED, "drawn after a reload")
+        c.ok(await page.get_attribute("[data-metric=hours]", "aria-pressed") == "true", "the chosen metric is kept")
+        await page.click("#profile-button")
+        c.ok(await page.is_visible("#settings-form") and not await page.evaluate(SIDEWAYS), "the settings panel")
+        await page.hover("[data-draw=chart] svg")
+        c.ok("Last 7 days" in await page.inner_text("[data-draw=chart] .tl-tip"), "the chart's tooltip")
+    return check
+
+
+async def check_press(c: Check) -> None:
+    """An applied press stays on the card until the section that shows it is newer."""
+    c.site.write(make_bundle(rpe=4))
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    rpe = f"document.querySelector('{CARD} [data-c=rpe]').value"
+    c.ok(await page.evaluate(rpe) == "4", "the card shows the RPE of the bundle")
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    waiting = (await c.site.tell("pending"))["waiting"]
+    c.ok([(r["op"], r["params"]) for r in waiting] == [("effort.set", {"activity_id": RUN, "rpe": 8})], f"saved: {waiting}")
+    c.ok(waiting and datetime.fromisoformat(waiting[0]["at"]).tzinfo is not None, "the press time has a timezone")
+    await c.site.settle("applied")
+    await c.has(page, CARD, "Saved to Garmin, page updating: RPE 8")
+    c.ok(await page.evaluate(rpe) == "8", "the applied RPE looks undone with the old bundle")
+    await asyncio.sleep(1.1)  # outcome times are whole seconds
+    for what, meta in (("stale", {"stale": True}), ("failed", {"errors": [{"parent": {"id": RUN}, "code": "network"}]})):
+        bundle = make_bundle(rpe=4, activity_effort=meta)
+        bundle["datasets"]["load"]["meta"]["generated"] = made = stamp(-1 if what == "stale" else -2)
+        c.site.write(bundle)
+        await page.evaluate(FRONT)
+        await c.until(page, f"dash.state().sections.load.generated === {json.dumps(made)}", f"the {what} bundle is loaded")
+        shown = await page.evaluate(rpe) == "8" and "page updating" in await page.inner_text(CARD)
+        c.ok(shown, f"a {what} section undoes the press")
+    c.site.write(make_bundle(rpe=8))
+    await page.evaluate(FRONT)
+    await c.lacks(page, CARD, "page updating")
+    c.ok(await page.evaluate(rpe) == "8", "the new bundle's RPE")
+    await page.select_option(f"{CARD} [data-c=shoe]", SHOE_B)
+    await press(page, "feel", "strong")
+    await c.has(page, CARD, "Waiting on the computer: shoe Trail Two; feel strong")
+
+
+async def check_open_list(c: Check) -> None:
+    """New data does not replace a card the athlete is using, and keeps what is chosen."""
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await page.evaluate(f"document.querySelector('{CARD}').mark = 1; document.querySelector('{CARD} [data-c=rpe]').focus()")
+    await page.select_option(f"{CARD} [data-c=rpe]", "9")
+    other = make_bundle()
+    other["datasets"]["rhr"]["rows"][-1]["rhr"] = 61
+    await c.site.tell("status", {"running": "export"})
+    c.site.write(other)
+    await page.evaluate(FRONT)
+    await c.has(page, "[data-draw=rhr-now]", "61 bpm")
+    await c.has(page, "#refresh-button", "Refreshing...")
+    kept = await page.evaluate(f"document.querySelector('{CARD}').mark === 1 && document.activeElement.dataset.c === 'rpe' "
+                               "&& document.activeElement.value === '9'")
+    c.ok(kept, "the card was drawn again under the athlete's finger")
+    c.site.write(make_bundle(shoe=SHOE_B))
+    await page.evaluate(FRONT)
+    await c.until(page, f"document.querySelector('{CARD} [data-c=shoe]').value === '{SHOE_B}'", "the new shoe is on the card")
+    c.ok(await page.input_value(f"{CARD} [data-c=rpe]") == "9", "the chosen RPE is lost with new data")
+    preview = await page.inner_text(f"{CARD} [data-c=preview]")
+    c.ok(preview == "RPE 9", f"what will be sent besides the choice: {preview}")
+    asked = await c.site.tell("refreshes")
+    c.ok(asked and set(asked) == {900}, f"refreshes asked for: {asked}")
+    await c.site.tell("status", {"running": None})
+    await page.click("#refresh-button")  # waits until it is enabled
+    await c.has(page, "#refresh-button", "Refreshing...")
+    c.ok((await c.site.tell("refreshes"))[-1] is None, "the refresh button asks for a refresh at any age")
+
+
+async def check_refused(c: Check) -> None:
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await press(page, "rpe", "9")
+    await c.has(page, CARD, "Waiting on the computer")
+    await c.site.settle("refused", f"Garmin said no {EVIL}")
+    await c.has(page, CARD, f"Not saved: RPE 9 (Garmin said no {EVIL})")
+    c.ok(await page.input_value(f"{CARD} [data-c=rpe]") == "4", "a refused RPE goes back to Garmin's")
+    await press(page, "feel", "weak")
+    await c.has(page, CARD, "Waiting on the computer: feel weak")
+    c.ok("Not saved: RPE 9" in await page.inner_text(CARD), "another choice hides the refused one")
+    await press(page, "rpe", "6")
+    await c.has(page, CARD, "RPE 6")
+    await c.lacks(page, CARD, "Not saved")
+    await page.fill("#weigh-value", "70.5")
+    await page.click("#weigh-form button")
+    await c.has(page, "#weigh-in", "Waiting on the computer: 70.5 kg")
+    await c.site.settle("refused", "not possible")
+    await c.has(page, "#weigh-in", "Not saved: 70.5 kg")
+
+
+async def check_layout(c: Check) -> None:
+    bundle = make_bundle()
+    title = f"Mine {EVIL}"
+    bundle["layout"] = [
+        "activities",
+        {"title": title, "dataset": "race_predictions", "view": "line", "x": "date", "y": ["t5k_s", "t10k_s"]},
+        "no_such_part", "week",
+        {"title": "By sport", "dataset": "activities", "view": "bar", "x": "type", "y": ["distance_m"]},
+        {"title": "Weights", "dataset": "weight", "view": "table", "columns": ["date", "weight_g"]},
+        {"title": "Gone", "dataset": "nope", "view": "table", "columns": ["a"]}]
+    c.site.write(bundle)
+    page = await c.open()
+    await c.until(page, "document.querySelector('[data-draw=view-1] svg path')", "the line view is drawn")
+    titles = await page.evaluate("""[...document.querySelectorAll('#parts > *')].filter((e) => !e.hidden)
+        .map((e) => e.dataset.part || e.querySelector('h2').textContent)""")
+    c.ok(titles == ["activities", title, "week", "By sport", "Weights"], f"parts on the page: {titles}")
+    c.ok(await page.locator("[data-draw=view-4] svg rect[rx]").count() == 4, "the bar view has a bar for each activity")
+    c.ok(await page.locator("[data-draw=view-5] tbody tr").count() == 9, "the table view has the rows")
+    c.ok(not await page.evaluate(SIDEWAYS), "the page scrolls sideways")
+    c.ok(await page.is_visible("#controls"), "the metric buttons stay")
+    ticks = await page.evaluate("[...document.querySelectorAll('[data-draw=view-1] .tick text')].map((t) => t.textContent)")
+    c.ok(any(t[:1].isdigit() and t[-3:].isalpha() for t in ticks), f"dates on x: {ticks}")
+    if c.shots:
+        await page.screenshot(path=c.shots / "layout-light-390.png", full_page=True)
+    c.site.write(make_bundle())
+    await page.evaluate(FRONT)
+    await c.until(page, "document.querySelector('#plan').getClientRects().length && document.querySelector('[data-draw=rhr-chart] svg')",
+                  "all parts are back without a layout")
+    c.ok(await page.locator("[data-draw^=view-]").count() == 0, "the added views are gone")
+
+
+async def check_errors(c: Check) -> None:
+    c.site.write(make_bundle(rhr={"stale": True, "generated": stamp(-30)}))
+    command = "cd /tmp/athlete && pace auth login"
+    await c.site.tell("status", {"errors": [
+        {"step": "export", "code": "auth_required", "message": f"The Garmin login has expired. {EVIL}",
+         "hint": f"Ask the user to run `{command}` in their own terminal."},
+        {"step": "sync", "code": "error", "message": "Another problem", "hint": None}]})
+    page = await c.open()
+    await c.has(page, "#messages", "The Garmin login has expired. <img")
+    c.ok(await page.inner_text("#messages code") == command, "the command of the hint")
+    c.ok(await page.locator("#messages .tl-command").count() == 1, "a message without a command has none")
+    c.ok("Ask the user" not in await page.inner_text("#messages"), "the hint's prose is for the coach")
+    await c.has(page, "#rhr-card", "Data from ")
+    c.ok(not await page.is_visible("#weight-card [data-stale]"), "a fresh section has no date")
+
+
+async def check_as_of(c: Check) -> None:
+    old = datetime.now().astimezone() - timedelta(days=1)
+    c.site.write(make_bundle(weight={"generated": old.isoformat(timespec="seconds")}))
+    page = await c.open()
+    await c.has(page, "#as-of", f"Data as of {old:%a} {old.day} {old:%b %H:%M}")
+    # the same moment written in another zone: times are compared, not their text
+    now = datetime.now(timezone(timedelta(hours=-11)))
+    c.site.write(make_bundle(weight={"generated": now.isoformat(timespec="seconds")}))
+    await page.evaluate(FRONT)
+    await c.until(page, "/^Data as of \\d\\d:\\d\\d$/.test(document.querySelector('#as-of').textContent)",
+                  "only the time when all is from today")
+
+
+async def check_away(c: Check) -> None:
+    """The computer goes away and comes back while the page stays open."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.site.stop()
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await c.has(page, "#messages", "The computer does not answer.")
+    c.ok(await page.locator("[data-draw=chart] svg").count() == 1, "the page keeps its data")
+    await c.site.start()
+    await c.has(page, CARD, "Waiting on the computer: RPE 8")
+    await c.until(page, "document.querySelector('#messages').hidden", "the note is gone")
+    c.ok(len((await c.site.tell("pending"))["waiting"]) == 1, "the press was saved once")
+
+
+async def check_sending(c: Check) -> None:
+    """At most 50 in a POST; only a result lets a press go."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    answers: list[Any] = [400, 403, 404, 413, 503, "drop", "junk", "partial"]
+    batches: list[list[str]] = []
+
+    async def requests(route: Any) -> None:
+        ids = [r["id"] for r in route.request.post_data_json]
+        batches.append(ids)
+        answer = answers.pop(0) if answers else None
+        if isinstance(answer, int):
+            await route.fulfill(status=answer, content_type="text/plain", body="no")
+        elif answer == "drop":
+            await route.abort()
+        elif answer == "junk":
+            await route.fulfill(status=200, content_type="text/html", body="<p>log in</p>")
+        elif answer == "partial":
+            rows = [{"id": ids[0], "status": "refused", "reason": "x"}, {"id": ids[1], "status": "failed"}]
+            await route.fulfill(status=200, content_type="application/json", body=json.dumps({"results": rows}))
+        else:
+            await route.continue_()
+
+    page = await c.open(routes={"/api/requests": requests})
+    await c.until(page, LOADED, "the page is drawn")
+    phone = "dash.data('requests_pending').data.filter((r) => r.state === 'phone').length"
+    await page.evaluate("""dash.send(Array.from({length: 60}, (_, i) => ({op: 'effort.set', params: {activity_id: 5000 + i, rpe: 5}})))
+        .then((r) => { window.sent = r; }); 0""")
+    failing, soon = len(answers) - 1, "dispatchEvent(new Event('online'))"  # which polls at once
+    seen = 0
+    for _ in range(200):
+        if len(batches) > failing:
+            break
+        await asyncio.sleep(0.1)
+        if len(batches) > seen:
+            seen = len(batches)
+            await c.until(page, "dash.state().send_note", "the page says why the presses wait")
+            if len(batches) <= failing:
+                c.ok(await page.evaluate(phone) == 60, f"a press was lost after answer {seen}")
+            await page.evaluate(soon)
+    await c.until(page, f"{phone} <= 59", "the press with a result left")
+    sent = await page.evaluate("window.sent")
+    c.ok(sent and len(sent) == 60 and {r["status"] for r in sent} == {"phone"}, "send tells what is still on the phone")
+    await page.evaluate(soon)
+    await c.until(page, f"{phone} === 0", "all presses left")
+    sizes = [len(b) for b in batches]
+    c.ok(sizes == [50] * 9 + [9], f"presses in each POST: {sizes}")
+    c.ok(len({i for b in batches for i in b}) == 60 and batches[0] == batches[1], "a press keeps its id when it is sent again")
+    c.ok(len((await c.site.tell("pending"))["waiting"]) == 59, "the server has the rest")
+
+
+async def check_settings(c: Check) -> None:
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    answers: list[Any] = [503, None, 400]
+
+    async def settings(route: Any) -> None:
+        answer = answers.pop(0) if answers else None
+        if answer is None:
+            await route.continue_()
+        else:
+            await route.fulfill(status=answer, content_type="text/plain", body=f"why {answer} {EVIL}")
+
+    page = await c.open(routes={"/api/settings": settings})
+    await c.until(page, LOADED, "the page is drawn")
+    status = "[data-draw=settings-status]"
+    await page.click("#profile-button")
+    await page.select_option("#set-units", "imperial")
+    await page.click("#settings-form button")
+    await c.has(page, "[data-draw=weight-now]", "lb")
+    await c.has(page, status, "No changes waiting.")
+    await page.fill("#set-weight", "12")
+    await page.click("#settings-form button")
+    await c.has(page, status, f"Not saved: settings (why 400 {EVIL})")
+    c.ok(await page.input_value("#set-weight") == "7", "a refused setting goes back")
+    await page.fill("#set-weight", "10")
+    await page.click("#settings-form button")
+    await c.has(page, status, "Saved.")
+
+
+async def check_no_data(c: Check) -> None:
+    """The first visit, a damaged and an empty bundle, missing datasets and rows of any shape."""
+    page = await c.open()
+    await c.has(page, "#messages", "the first export is on its way")
+    c.ok(not await page.locator("#parts section:visible").count(), "empty parts at the first visit")
+    c.ok(await page.is_visible("#profile-button"), "the settings are there at the first visit")
+    c.site.write("{")
+    await page.evaluate(FRONT)
+    await c.has(page, "#messages", "New data not loaded.")
+    c.site.write({})
+    await page.evaluate(FRONT)
+    await c.has(page, "#messages", "The latest export has no data.")
+
+    bundle = make_bundle()
+    sets = bundle["datasets"]
+    for name in ("weight", "shoe_activities", "plan_blocks", "fitness_age"):
+        del sets[name]
+    sets["activity_effort"] = {"rows": "x"}
+    junk = [None, 7, "x", [], {}, {"date": None}, {"date": "soon", "rhr": "x"}, {"table": "week", "sport": "running", "start": 5}]
+    for name in ("load", "rhr", "race_predictions", "shoes", "plan"):
+        sets[name]["rows"] = junk + sets[name]["rows"]
+    acts = sets["activities"]["rows"]
+    sets["activities"]["rows"] = [*junk, {"id": 1005, "name": EVIL, "type": EVIL, "start": 3}, *acts, acts[0]]
+    sets["shoes"]["rows"].append({"uuid": "f" * 32, "name": EVIL, "type": "Shoes", "status": "active"})
+    odd = {"title": EVIL, "status": '"]x', "intensity": "red;x", "target": 4}
+    sets["plan"]["rows"].append({"date": iso(-date.today().weekday()), "sessions": [None, odd], "unplanned": 4})
+    c.site.write(bundle)
+    await page.evaluate(FRONT)
+    if await c.until(page, LOADED + " && document.querySelector('[data-draw=rhr-chart] svg')", "the rest of the page is drawn"):
+        c.ok(await page.locator(".tl-act").count() == 5, "one card per activity")
+        c.ok(await page.locator(".tl-fail").count() == 0, "a bad row breaks its part")
+        c.ok("NaN" not in await page.content(), "NaN on the page")
+        c.ok("undefined" not in await page.inner_text("body"), "undefined on the page")
+        shown = await page.evaluate("""['weight-card', 'weight-chart', 'fitness-age-card']
+            .filter((id) => document.getElementById(id).getClientRects().length)""")
+        c.ok(not shown, f"parts without data: {shown}")
+        c.ok(EVIL in await page.inner_text("#act-1005") and EVIL in await page.inner_text("#plan"), "names show as text")
+        c.ok(not await page.evaluate(SIDEWAYS), "the page scrolls sideways")
+
+
+CHECKS: dict[str, Callable] = {
+    **{f"look {scheme} {width}": look(scheme, width) for scheme in ("light", "dark") for width in (390, 1200)},
+    "press": check_press, "open list": check_open_list, "refused": check_refused, "layout": check_layout,
+    "errors": check_errors, "as of": check_as_of, "away": check_away, "sending": check_sending,
+    "settings": check_settings, "no data": check_no_data,
+}
+
+
+async def run_one(name: str, browser: Any, python: str, folder: Path, shots: Path | None) -> list[str]:
+    folder.mkdir()
+    site = Site(python, folder)
+    c = Check(name, browser, site, shots)
+    try:
+        await site.start()
+        await CHECKS[name](c)
+        await c.close()
+    except Exception as err:  # noqa: BLE001 -- the other checks go on
+        c.failures.append(f"{type(err).__name__}: {str(err)[:300]}")
+    finally:
+        await site.stop()
+    return [f"{name}: {f}" for f in c.failures]
+
+
+async def main(python: str, shots: Path | None, only: str) -> int:
+    from playwright.async_api import Error, async_playwright
+
+    names = [n for n in CHECKS if only in n]
+    with tempfile.TemporaryDirectory(prefix="page-check-") as tmp:
+        async with async_playwright() as pw:
+            try:
+                browser = await pw.chromium.launch(channel="chrome")
+            except Error:
+                browser = await pw.chromium.launch()
+            try:
+                found = await asyncio.gather(*(run_one(n, browser, python, Path(tmp) / str(i), shots)
+                                               for i, n in enumerate(names)))
+            finally:
+                await browser.close()
+    failures = [f for fs in found for f in fs]
+    print("\n".join(failures) if failures else f"all checks passed ({len(names)})")
+    return int(bool(failures))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--python", default=sys.executable, help="interpreter that has pace, for the servers")
+    parser.add_argument("--shots", type=Path, help="existing folder for the screenshots")
+    parser.add_argument("--only", default="", help="run the checks with this text in their name")
+    parser.add_argument("--serve", type=int, metavar="PORT", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.serve is not None:
+        serve(args.serve)
+    else:
+        # not resolve(): that would leave the virtual environment
+        sys.exit(asyncio.run(main(str(Path(args.python).absolute()), args.shots, args.only)))
