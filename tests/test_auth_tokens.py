@@ -1,6 +1,7 @@
 """A token garth renewed during a login reaches the token store (synthetic tokens only)."""
 
 import shutil
+from contextlib import contextmanager
 
 import garth
 import pytest
@@ -121,18 +122,45 @@ def test_init_api_saves_after_token_login(store_dir, monkeypatch):
 def test_password_login_dumps_under_the_token_lock(store_dir, monkeypatch):
     seen = []
 
+    def dump(path):
+        with pytest.raises(envelope.PaceError), store.locked(store_dir / "oauth2_token.json", timeout_s=0):
+            pass
+        seen.append(path)
+
+    assert _password_login(monkeypatch, dump=dump) is not None
+    assert seen == [str(store_dir)]
+
+
+def test_stored_token_with_a_later_expiry_is_kept(store_dir):
+    before = _files(store_dir)
+    auth.save_renewed_token(_client(OLD - 1))
+    assert _files(store_dir) == before
+
+
+def test_newer_token_saved_while_waiting_for_the_lock_is_kept(store_dir, monkeypatch):
+    locked = store.locked
+
+    @contextmanager
+    def after_another_process(path):
+        with locked(path):
+            _client(NEW + 1).dump(str(store_dir))
+            yield
+
+    monkeypatch.setattr(store, "locked", after_another_process)
+    auth.save_renewed_token(_client(NEW))
+    fresh = garth.Client()
+    fresh.load(str(store_dir))
+    assert fresh.oauth2_token == _oauth2(NEW + 1)
+
+
+def _password_login(monkeypatch, dump=None):
+    """init_api with no usable stored token and a password login that succeeds."""
+
     class FakeGarmin:
         def __init__(self, **kwargs):
             self.garth = _client()
-            dump = self.garth.dump
-
-            def locked_dump(path):
-                with pytest.raises(envelope.PaceError), store.locked(store_dir / "oauth2_token.json", timeout_s=0):
-                    pass
-                seen.append(path)
-                dump(path)
-
-            self.garth.dump = locked_dump
+            if dump:
+                self.garth.dump = dump
 
         def login(self, tokenstore=None):
             if tokenstore:
@@ -141,5 +169,32 @@ def test_password_login_dumps_under_the_token_lock(store_dir, monkeypatch):
 
     monkeypatch.setattr(auth, "Garmin", FakeGarmin)
     monkeypatch.setattr(auth, "get_credentials", lambda: ("a@example.com", "p"))
-    assert auth.init_api() is not None
-    assert seen == [str(store_dir)]
+    return auth.init_api()
+
+
+def test_password_login_saves_when_the_lock_is_held(store_dir, logged, monkeypatch):
+    locked = store.locked
+    monkeypatch.setattr(store, "locked", lambda path: locked(path, timeout_s=0))
+    with locked(store_dir / "oauth2_token.json"):
+        assert _password_login(monkeypatch) is not None
+    fresh = garth.Client()
+    fresh.load(str(store_dir))
+    assert fresh.oauth2_token == _oauth2(NEW)
+    assert "busy" in logged[0]
+
+
+def test_password_login_saves_when_the_lock_file_cannot_be_opened(store_dir, logged, monkeypatch):
+    (store_dir / "oauth2_token.json.lock").mkdir()
+    assert _password_login(monkeypatch) is not None
+    fresh = garth.Client()
+    fresh.load(str(store_dir))
+    assert fresh.oauth2_token == _oauth2(NEW)
+    assert len(logged) == 1
+
+
+def test_password_login_dump_error_is_unchanged(store_dir, monkeypatch):
+    def refuse(path):
+        raise PermissionError(path)
+
+    with pytest.raises(PermissionError):
+        _password_login(monkeypatch, dump=refuse)

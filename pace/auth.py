@@ -6,7 +6,7 @@ import os
 import shutil
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from getpass import getpass
 
@@ -78,17 +78,24 @@ def save_renewed_token(garth_client) -> None:
     """Write the oauth2 token garth renewed in memory, so the next process starts from it.
 
     Only for the login still in the store: after a logout (the first read fails, nothing is created)
-    or a login to another account nothing is written. A failure is logged, never raised.
+    or a login to another account nothing is written, nor over a token that expires as late or later
+    (another process renewed meanwhile). A failure is logged, never raised.
     """
     from pace import envelope, store  # here: store -> envelope -> api -> auth is a cycle
 
     path = config.TOKEN_STORE / "oauth2_token.json"
+    token = garth_client.oauth2_token
+    if not isinstance(token, OAuth2Token):
+        return
+
+    def newer() -> bool:
+        return token.expires_at > _stored_token(OAuth2Token, path.name).expires_at
+
     try:
-        token = garth_client.oauth2_token
-        if token == _stored_token(OAuth2Token, path.name):
+        if not newer():
             return
         with store.locked(path):
-            if _stored_token(OAuth1Token, "oauth1_token.json") == garth_client.oauth1_token:
+            if newer() and _stored_token(OAuth1Token, "oauth1_token.json") == garth_client.oauth1_token:
                 store.save_json(path, dataclasses.asdict(token))
     except (OSError, ValueError, TypeError, envelope.PaceError) as exc:
         envelope.log(f"Renewed Garmin token not saved: {exc}")
@@ -121,7 +128,7 @@ def init_api() -> Garmin | None:
         if isinstance(exc, requests.exceptions.RequestException):
             raise  # interactive behaviour unchanged: only the token errors fall through to the prompt
 
-    from pace import store  # here: see save_renewed_token
+    from pace import envelope, store  # here: see save_renewed_token
 
     while True:
         try:
@@ -143,7 +150,11 @@ def init_api() -> Garmin | None:
                 except GarthException:
                     continue
 
-            with store.locked(config.TOKEN_STORE / "oauth2_token.json"):
+            with ExitStack() as held:
+                try:
+                    held.enter_context(store.locked(config.TOKEN_STORE / "oauth2_token.json"))
+                except (OSError, envelope.PaceError) as exc:  # never lose a finished login to the lock
+                    envelope.log(f"Saving the Garmin login without the token lock: {exc}")
                 garmin.garth.dump(str(config.TOKEN_STORE))
             return garmin
 
