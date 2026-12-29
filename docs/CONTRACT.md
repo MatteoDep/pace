@@ -978,7 +978,8 @@ The page draws its copies of the last state and bundle at once, then asks the co
 Until the next good answer it shows no error, running job or storage problem of the old state, and a change that waits on the phone is shown as such, whatever that state says about it.
 The service worker answers the page's own files from its copy and never answers `/api/`.
 A new version is copied completely or not at all, and then reloads an open page once, as soon as no form has unsaved input, hidden or not.
-Unsaved input is a typed weight, an open settings form that was changed, and a choice on a card that differs from what the card holds.
+When the browser holds a new version back, the page asks it up to 5 times to take over and then reloads once under the same conditions; if the version still waits, the page takes it at a later open.
+Unsaved input is a typed weight or a changed date of the weigh-in, an open settings form that was changed, and a choice on a card that differs from what the card holds.
 The copies hold training and health data; clearing the site's data in the browser removes them, and with them what still waits.
 
 The page asks for the state every 3 s while something waits or runs, and in the first minute after it opens without an answer, else every 60 s, and only while it is visible; it loads the bundle again when `bundle` changes.

@@ -709,6 +709,7 @@ async def check_two_weights(c: Check) -> None:
         await page.fill("#weigh-date", day)
         await page.click("#weigh-form button")
         await c.has(page, "#weigh-in", f"Waiting on the computer: {kg} kg")
+        c.ok(await page.input_value("#weigh-date") == iso(0), "the date goes back to today")
 
     await weigh("70.5", iso(-1))
     await c.site.settle("refused", "not possible")
@@ -1033,10 +1034,13 @@ async def check_failed_read(c: Check) -> None:
             return getAll.apply(this, args);
         };""",))
     await c.until(page, LOADED, "the page is drawn")
-    await c.site.tell("faults", ["busy"] * 200)
-    await page.evaluate("window.noReads = true; 0")
     status = "[data-draw=settings-status]"
     await page.click("#profile-button")
+    for broken, text in (("true", "This page cannot tell what waits on this phone."), ("false", "No changes waiting."),
+                         ("true", "This page cannot tell")):
+        await page.evaluate(f"window.noReads = {broken}; {FRONT}; 0")
+        await c.has(page, status, text)
+    await c.site.tell("faults", ["busy"] * 200)
     await page.select_option("#set-units", "imperial")
     await page.click("#settings-form button")
     await c.has(page, status, "Waiting on this phone: units: imperial")
@@ -1084,6 +1088,10 @@ async def check_unsaved(c: Check) -> None:
     await page.fill("#weigh-date", iso(-1))
     await page.select_option(f"{CARD} [data-c=rpe]", "")
     await version("Nothing to lose")
+    await asyncio.sleep(0.7)
+    c.ok("Training Load" in await page.inner_text("h1"), "a chosen date is lost")
+    await page.fill("#weigh-value", "70.5")
+    await page.click("#weigh-form button")
     await c.has(page, "h1", "Nothing to lose")
     await c.until(page, LOADED, "drawn again")
     await page.select_option(f"{CARD} [data-c=rpe]", "9")
@@ -1104,6 +1112,71 @@ async def check_unsaved(c: Check) -> None:
     c.site.write(bundle)
     await page.evaluate(FRONT)
     await c.has(page, "h1", "Card gone")
+
+
+async def check_stuck_version(c: Check) -> None:
+    """The browser keeps a new version waiting for good: a few nudges, one reload, no loop."""
+    c.site.write(make_bundle())
+    waiting = """const worker = {postMessage: () => { localStorage.nudges = Number(localStorage.nudges || 0) + 1; }};
+        Object.defineProperty(ServiceWorkerRegistration.prototype, 'waiting', {get: () => worker});"""
+    hidden = "Object.defineProperty(document, 'visibilityState', {value: 'hidden', configurable: true});"
+    no_marks = "Object.defineProperty(window, 'sessionStorage', {get: () => { throw new DOMException('no', 'SecurityError'); }});"
+    loads = [0, 0, 0]
+    pages = []
+    for i, more in enumerate(("", hidden, no_marks)):
+        page = await c.open(scripts=(waiting, more))
+        pages.append(page)
+
+        def loaded(_: Any, i: int = i) -> None:
+            loads[i] += 1
+
+        page.on("load", loaded)
+    page = pages[0]
+    await c.until(page, LOADED, "the page is drawn")
+    await page.fill("#weigh-value", "70.5")
+    nudges = "Number(localStorage.nudges || 0)"
+    await asyncio.sleep(8)
+    counts = [await p.evaluate(nudges) for p in pages]
+    c.ok(counts == [5, 0, 5], f"nudges of the page, a hidden one and one without sessionStorage: {counts}")
+    c.ok(loads == [0, 0, 0] and await page.input_value("#weigh-value") == "70.5", f"reloads too early: {loads}")
+    await page.fill("#weigh-value", "")
+    await page.dispatch_event("#weigh-value", "change")
+    await asyncio.sleep(8)
+    await page.evaluate(FRONT)
+    await asyncio.sleep(1.5)
+    c.ok(loads == [1, 0, 0], f"reloads: {loads}")
+    c.ok(await page.evaluate(nudges) == 5, "the version is nudged again after the reload")
+
+
+async def check_version_in_send(c: Check) -> None:
+    """A new version arrives while the worker sends. Whether the browser lets it take over at once is its own
+    business, so this checks only what must always hold."""
+    c.expect_errors = True
+    c.site.write(make_bundle())
+    page = await c.open()
+    await c.until(page, LOADED, "the page is drawn")
+    await c.installed(page)
+    await c.site.stop()
+    await press(page, "rpe", "8")
+    await c.has(page, CARD, "Waiting on this phone: RPE 8")
+    await c.site.start()
+    await page.fill("#weigh-value", "70.5")
+    loads: list[str] = []
+    page.on("load", lambda _: loads.append("load"))
+    await c.site.tell("faults", ["slow", "slow"])
+    await sync_event(page.context, c.site.port)
+    index = c.site.web / "index.html"
+    index.write_text(index.read_text(encoding="utf-8").replace("Training Load</h1>", "Version two</h1>"), encoding="utf-8")
+    await page.evaluate(FRONT)
+    await saved(c, 1, "the press sent while the version changed")
+    await asyncio.sleep(8)
+    c.ok(not loads and await page.input_value("#weigh-value") == "70.5", "unsaved input is lost")
+    await page.fill("#weigh-value", "")
+    await page.dispatch_event("#weigh-value", "change")
+    await asyncio.sleep(9)  # nothing is asked of the page: with a worker stuck, a load can hang under Playwright
+    c.ok(len(loads) <= 2, f"{len(loads)} reloads for one version")
+    await saved(c, 1, "the press after the change of version")
+    await page.close()
 
 
 async def check_error_answers(c: Check) -> None:
@@ -1350,7 +1423,7 @@ CHECKS: dict[str, Callable] = {
     "stale empty": check_stale_empty, "polling": check_polling, "applied others": check_applied_others,
     "offline": check_offline, "asleep": check_asleep, "background": check_background, "dropped": check_dropped,
     "together": together(True), "together without locks": together(False), "failed read": check_failed_read, "unsaved": check_unsaved,
-    "error answers": check_error_answers,
+    "error answers": check_error_answers, "stuck version": check_stuck_version, "version in a send": check_version_in_send,
     "new version": check_new_version, "discard": check_discard, "no storage": check_no_storage, "old rows": check_old_rows,
     "order": check_order, **{f"race {seed}": race(seed) for seed in (1, 2, 3)},
 }

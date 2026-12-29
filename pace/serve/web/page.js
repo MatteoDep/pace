@@ -243,7 +243,7 @@ const waitsWhere = (kind) => (dash.state().held.some((r) => r.kind === kind && !
 dash.draw('settings-status', (el) => {
   const row = window.TL.pendingRow(), last = dash.state().settings_refused;
   const refused = last && Date.now() - Date.parse(last.time) < REFUSED_DAYS * 86400e3 ? last.reason : '';
-  el.textContent = Object.keys(row).length ? (waitsWhere('settings') || 'Waiting on this phone') + ': ' + describeSettings(row) : (refused ? `Not saved: settings (${refused})` : (settingsSaved ? 'Saved.' : (dash.state().held_sure ? 'No changes waiting.' : 'This page cannot tell what waits on this phone.')));
+  el.textContent = Object.keys(row).length ? (waitsWhere('settings') || 'Waiting on this phone') + ': ' + describeSettings(row) : (refused ? `Not saved: settings (${refused})` : (settingsSaved ? 'Saved.' : (dash.data('settings_pending').sure ? 'No changes waiting.' : 'This page cannot tell what waits on this phone.')));
 });
 function METRIC_LABEL(m) { return m === 'km' ? 'distance' : (m === 'hours' ? 'time' : 'climb'); }
 // Formatting shared by the calcs and drawings below.
@@ -511,8 +511,8 @@ const showEl = (sel, on) => document.querySelectorAll(sel).forEach((e) => { e.hi
 
 // Weigh-in form.
 dash.unsaved(() => {
-  const v = document.querySelector('#weigh-value'); // a date alone is nothing to send
-  return !!v.value || v.validity.badInput;
+  const v = document.querySelector('#weigh-value'), dt = document.querySelector('#weigh-date');
+  return !!v.value || v.validity.badInput || dt.value !== weighDay;
 });
 const ymd = (t) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
 let weighDay = ymd(new Date()); // the date filled in, renewed on a page left open past midnight
@@ -560,6 +560,7 @@ document.querySelectorAll('#weigh-form').forEach((form) => form.addEventListener
   if (!w) return;
   dash.send([{ op: 'weight.add', params: { kg: w.kg, date: w.date } }]);
   document.querySelectorAll('#weigh-value').forEach((e) => { e.value = ''; });
+  document.querySelectorAll('#weigh-date').forEach((e) => { e.value = weighDay; });
   syncWeigh();
 }));
 

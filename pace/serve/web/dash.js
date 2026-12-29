@@ -21,7 +21,8 @@
   const FRONT_TIMEOUT_MS = 3000; // the first question after the page opens: then it says it is offline
   const LATE_MS = 60000; // after opening, ask again soon: a phone can take seconds to reach the computer
   const SYNC_MS = 500, OPEN_MS = 1500; // the longest a press waits for the sync tag, and the first draw for the copies
-  const NUDGE_MS = 1000; // for a new worker to take over by itself
+  const NUDGE_MS = 1000, MAX_NUDGES = 5; // for a new worker to take over by itself
+  const STUCK_KEY = 'pace.reloaded';
   const BUSY_MS = 10000; // keep polling fast this long after a job was seen: `running` is null between two steps
   const REFRESH_AGE_S = 900;
   const PARAMS_KEY = 'pace.params';
@@ -291,21 +292,37 @@
     await Promise.race([registration.sync.register('outbox').catch(() => {}), sleep(SYNC_MS)]);
   }
 
-  // Chrome now and then leaves a new worker waiting although it asked to take over; asked again, it does.
-  let nudging = 0;
+  // Chrome now and then leaves a new worker waiting although it asked to take over. Asking again helps sometimes, a
+  // reload more often; after one reload the version is left for a later open.
+  let nudging = 0, nudged = null, nudges = 0, stuck = false;
   function nudge() {
     clearTimeout(nudging);
     nudging = setTimeout(() => {
-      if (!registration.waiting) return;
-      registration.waiting.postMessage('take over');
+      const worker = registration.waiting;
+      if (!worker) { stuck = false; reloadMark('removeItem'); return; }
+      if (document.visibilityState !== 'visible' || reloadMark('getItem')) return;
+      if (worker !== nudged) { nudged = worker; nudges = 0; }
+      if (nudges === MAX_NUDGES) { stuck = true; moveOn(); return; }
+      nudges += 1;
+      worker.postMessage('take over');
       nudge();
     }, NUDGE_MS);
   }
 
+  // The mark of a reload for a version that still waits, which outlives the reload. Undefined when it cannot be kept.
+  function reloadMark(method) {
+    try { return sessionStorage[method](STUCK_KEY, '1'); } catch { return undefined; }
+  }
+
   // Loads the new version of the page, once, as soon as a reload loses no input.
   function moveOn() {
-    if (!outdated || reloading || adding || held.some((r) => !r.kept)) return;
+    if (!(outdated || stuck) || reloading || adding || held.some((r) => !r.kept)) return;
     if (unsaved.some((fn) => fn())) return;
+    if (!outdated) {
+      stuck = false;
+      reloadMark('setItem');
+      if (!registration.waiting || !reloadMark('getItem')) return; // without the mark this could go on for ever
+    }
     reloading = true;
     location.reload();
   }
@@ -315,7 +332,14 @@
     navigator.serviceWorker.ready.then((reg) => {
       registration = reg;
       if (held.length) askSync();
-      const watch = () => { if (reg.installing) reg.installing.addEventListener('statechange', nudge); };
+      const watch = () => {
+        const worker = reg.installing;
+        if (!worker) return;
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'installed') reloadMark('removeItem'); // it belonged to the version before
+          nudge();
+        });
+      };
       reg.addEventListener('updatefound', watch);
       watch();
       nudge();
@@ -387,7 +411,7 @@
     settings_current: () => (server ? { status: 'ok', data: [server.settings] } : LOADING),
     settings_pending: () => {
       const { id, at, ...change } = Object.assign({}, ...mine('settings').map((r) => r.body));
-      return { status: 'ok', data: Object.keys(change).length ? [change] : [] };
+      return { status: 'ok', data: Object.keys(change).length ? [change] : [], sure };
     },
     requests_pending: () => ({ status: 'ok', data: pendingRows() }),
     requests_refused: () => ({ status: 'ok', data: refusedRows() }),
@@ -521,7 +545,7 @@
       // {id, kind, body, kept, discarded}; those the computer has by now are among the requests
       held: [...held, ...[...limbo.values()].filter((l) => l.discarded).map((l) => ({ ...l.row, discarded: true }))]
         .filter((r) => !reachable || ![...server.waiting, ...server.outcomes].some((o) => o.id === r.id)),
-      held_sure: sure, settings_refused: outbox.refused(), refreshing: !!jobRuns(), layout,
+      settings_refused: outbox.refused(), refreshing: !!jobRuns(), layout,
       sections: sections && Object.fromEntries([...sections].map(([id, s]) => [id, { ...s.meta, empty: !s.entry.data.length }])),
     }),
   };
