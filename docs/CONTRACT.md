@@ -990,7 +990,7 @@ What waits on the phone is in the browser's IndexedDB, which the page and its se
 - A press is stored before it is sent, and "Waiting on this phone" shows only once it is stored.
   When it cannot be stored, the page keeps it in memory, sends it at once, and says that it is lost if the page closes first.
 - The page sends when it opens, comes back to the front or gets the network back, right after a press, and while it polls.
-  Background Sync (tag `outbox`) lets the service worker send with the page closed: Chrome tries three times within about 20 minutes, and after that the change waits for the next open.
+  Background Sync (tag `outbox`) lets the service worker send with the page closed: Chrome tries three times, by its own limits within about 20 minutes, though Android can delay a try (31 minutes in one test), and after that the change waits for the next open.
 - Page and worker take the same Web Lock for each kind around a send.
   A lock is waited for only as long as one send may take, so an `id` can still arrive twice at once, and the server must take it once.
 - A settings change is sent only after the one before it was answered.

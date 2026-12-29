@@ -244,6 +244,7 @@ You do these steps yourself; the coach never starts the server or runs Tailscale
    The number after `--https=` must differ from the port of `pace serve` (8788, or your `--port`), or the server refuses your devices.
 
 4. Open that address in Chrome on the phone, then choose "Add to Home screen" in the menu.
+   Brave shows the page too, but may not send offline changes while it is closed.
 
 5. Tell the coach that you use this page.
    If you have no claude.ai page, set the address now, in your athlete folder:
@@ -271,8 +272,9 @@ Funnel in its HTTPS mode, which opens an address to the internet, is refused by 
   The page also gets new data after a press is applied, and has a Refresh button.
 - Without the computer, the page opens with its last data and says that it is offline.
 - A press made offline waits on the phone.
-  Chrome tries to send it in the background for about 20 minutes, and after that it goes out the next time you open the page.
-  Other browsers may send only while the page is open.
+  With the page closed, Chrome tries to send it a few times in the background, which can take half an hour or more, for example with the phone locked.
+  When those tries fail, it goes out the next time you open the page.
+  Other browsers may send only while the page is open: Brave turns background sending off by default.
 - A press that Garmin keeps failing is refused after about 12 hours at the earliest, and the page shows why.
 - Clearing the site's data in the browser also removes presses that were not sent yet.
 - When the Garmin login has expired, the page shows the command to run on the computer.
