@@ -1,6 +1,6 @@
 # pace serve: the dashboard from the athlete's own computer
 
-Status: draft, waiting for the athlete's approval.
+Status: approved by the athlete on 2026-12-29.
 
 ## Intent
 
@@ -41,12 +41,12 @@ The commands behind it (`pace sync run`, `pace requests apply`, `pace export`) a
 - One page or the other, per athlete folder.
 - The page is cached on the phone.
 - `pace serve`, one process.
-- Presses made offline are also sent in the background.
+- Presses made offline are also sent in the background, for about 20 minutes; after that they wait for the next page open.
 - The old claude.ai page is deleted once the switch works.
 - The coach changes the page through the export's configuration, not through a copy of the page.
 - Refresh every hour while the computer is awake, when the page opens with data over 15 minutes old, and after each applied press.
 
-Everything below is a proposal, for the athlete to correct.
+The design below was proposed to the athlete and approved.
 
 ## Design
 
@@ -161,13 +161,12 @@ Presses and settings changes are kept in the browser's storage (IndexedDB, which
 They are sent at the first of these that reaches the computer:
 
 - the page is open, comes back to the front, or the connection returns;
-- Background Sync, with the page closed: Chrome tries when the phone has a network, then about 5 and 20 minutes later, and then gives up (Chromium's limits, checked on 2026-12-29);
-- Periodic Background Sync: at most every 12 hours, at times Chrome chooses, and only for the installed app.
+- Background Sync, with the page closed: Chrome tries when the phone has a network, then about 5 and 20 minutes later, and then gives up (Chromium's limits, checked on 2026-12-29).
 
 This covers a phone without signal and a short outage.
-With the computer off for hours, a press waits for the periodic try or for the next opening, since the phone cannot tell when the tailnet is reachable; the page shows it as waiting until then.
+With the computer off for longer, a press waits for the next time the page opens, and the page shows it as waiting until then.
 The page and the service worker may send the same press at the same time, which the ids make harmless.
-Browsers without these features send only with the page open.
+Browsers without Background Sync send only with the page open.
 Request ids are made on the phone at the press, so a repeated send is harmless.
 A change made offline still wins when it arrives late, even over a newer value: it was the athlete's own press, and the page lists what waits, with its time and a way to discard it.
 The copy holds training, weight and heart rate data; clearing the site's data in the browser removes it.
