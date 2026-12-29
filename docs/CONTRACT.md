@@ -5,6 +5,7 @@
 - stdout: exactly one compact JSON document (no indent) followed by a newline.
 - stderr: empty unless `--verbose`, which logs fetch/cache events one per line.
 - No progress bars, no colour, no ANSI.
+- Exception: `pace serve` runs until a signal ends it, logs to stderr and prints nothing on stdout (Dashboard server below).
 
 ### Success envelope
 
@@ -300,7 +301,7 @@ Values are non-empty text, with these rules:
 - `checkin.gear`: `true` or `false`, case-insensitive, stored as a JSON boolean; `false` when unset (`diary.checkin_gear_default`).
 - `units`: `metric` or `imperial`, case-insensitive, stored lowercase (`diary.units_values`); display only, the CLI stays SI.
 - `checkin.last`: `now` or an ISO datetime, stored as a local-offset ISO datetime to the second.
-- `dashboard.url`: must start with `https://claude.ai/`.
+- `dashboard.url`: starts with `https://claude.ai/`, or is `https://HOST.TAILNET.ts.net[:PORT][/...]`, the address of `pace serve` over Tailscale.
 `checkin.weight_days`, `checkin.gear` and `units` are the coach settings (`diary.settings_keys`).
 Dotted keys are stored nested (`event.name` under `event`).
 Setting or unsetting any key except `checkin.*`, `dashboard.*` and `units` stamps `profile.updated` with today's date.
@@ -897,6 +898,56 @@ It needs no Garmin login, makes no network call and writes nothing.
 In an outcome refused by the first check, `op` is null when it is not one of the three, and `params` is `{}` when it could not be kept.
 A `failed` result of `requests apply` leaves its request in `waiting`.
 A damaged file is `internal`, and pace never overwrites it.
+
+## Dashboard server
+
+`pace serve [--port 8788] [--user LOGIN]...` serves the dashboard page for the athlete folder it starts in.
+It listens on `127.0.0.1` only; `tailscale serve` gives the athlete's devices an HTTPS address for it.
+The athlete runs it, never the coach.
+It starts without a Garmin login: the page then shows the error and the command to run.
+
+A failure to start prints the usual error envelope on stdout: a port that cannot be used or a bad option is `bad_args`, and no job has started then.
+SIGTERM, SIGHUP and Ctrl-C end the running job and exit 0, with nothing on stdout.
+stderr gets one line per request, `METHOD path status`, never a body, a header value or a login; an unexpected error adds its traceback.
+
+### Access
+
+These are checked before anything else, for every method and path, and a request that fails one gets 403:
+- `Host`, without its port, is `localhost`, `127.0.0.1` or a name under `ts.net`.
+- `Tailscale-User-Login` is set, and is one of the `--user` logins when any is given.
+  Only a direct request from this computer needs none: `Host` is local and no header starts with `X-Forwarded-` or `Tailscale-`.
+- A `POST` has `Content-Type: application/json`, an `Origin` with the host and port of `Host`, and no `Transfer-Encoding`.
+- `Host`, `Origin`, `Content-Type`, `Content-Length` and `Tailscale-User-Login` come at most once, and no header line is malformed.
+
+Tailscale sets `Tailscale-User-Login` for users of the tailnet and removes a copy the caller sent; it is absent for Funnel and for tagged devices, so both are refused.
+
+### Routes
+
+| Route | Answer |
+|---|---|
+| `GET /` and the page's files | the file; any other path is 404 |
+| `GET /api/state` | `{"settings", "waiting", "outcomes", "bundle", "storage_error", "running", "last_refresh", "errors"}` |
+| `GET /api/bundle` | the bundle file with an `ETag`, gzipped when accepted; 304 when `If-None-Match` holds the tag, 404 when there is no bundle yet |
+| `POST /api/requests` | a JSON list of `{"id", "at", "op", "params"}` -> `{"results": [{"id", "status", "reason"}]}`, status `waiting`, `applied` or `refused`; the waiting ones are saved, and applied next |
+| `POST /api/settings` | `{"id", "at", "weight_days"?, "gear"?, "units"?}` -> `{"settings"}`, written to the diary; an `id` seen before changes nothing |
+| `POST /api/refresh` | `{}` or `{"if_older_than_s": N}` -> `{"started"}`, false when the last refresh was asked for less than N seconds ago |
+
+In the state, `settings` is `{"weight_days", "gear", "units"}`, `waiting` and `outcomes` are the lists of Waiting requests above, and `bundle` is the bundle's `ETag` or null.
+`running` is the step under way (`apply`, `sync`, `export`) or null, `last_refresh` is when the last refresh was asked for (ISO, UTC) or null, and `errors` lists `{"step", "code", "message", "hint"}`.
+A damaged waiting file or diary puts its message in `storage_error` and leaves its part empty or at the defaults.
+
+Errors are plain text:
+
+| status | when |
+|---|---|
+| 400 | bad JSON or a wrong shape, an invalid setting, a missing or invalid `Content-Length`: sending it again does not help |
+| 405 | another method |
+| 413 | a body over 64 KB |
+| 500 | an unexpected error on a read |
+| 503 | not saved for now (a busy or damaged file, a full disk): send it again later |
+
+A `POST` answers 200 only after its change is saved on disk.
+`/api/` answers are `Cache-Control: no-store`, the rest `no-cache`, and every answer has a content security policy that lets the page load from and talk to this server only.
 
 ## Keeping this file honest
 

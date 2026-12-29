@@ -30,6 +30,8 @@ EMPTY: dict[str, Any] = {"waiting": [], "outcomes": [], "settings_ids": []}
 SETTINGS: dict[str, tuple[str, type, str]] = {"weight_days": ("checkin.weight_days", int, "integer"),
                                               "gear": ("checkin.gear", bool, "boolean"),
                                               "units": ("units", str, "string")}
+DEFAULT_SETTINGS: dict[str, Any] = {"weight_days": diary.WEIGHT_DAYS_DEFAULT, "gear": diary.GEAR_DEFAULT,
+                                    "units": diary.UNIT_SYSTEMS[0]}
 
 
 def path() -> Path:
@@ -157,9 +159,8 @@ def settle(results: list[dict[str, Any]], now: datetime) -> int:
 def settings() -> dict[str, Any]:
     """The coach settings of the diary, defaults where unset."""
     profile = diary.load()["profile"]
-    checkin = profile.get("checkin", {})
-    return {"weight_days": checkin.get("weight_days", diary.WEIGHT_DAYS_DEFAULT),
-            "gear": checkin.get("gear", diary.GEAR_DEFAULT), "units": profile.get("units", diary.UNIT_SYSTEMS[0])}
+    stored = {**profile.get("checkin", {}), "units": profile.get("units", DEFAULT_SETTINGS["units"])}
+    return {name: stored.get(name, default) for name, default in DEFAULT_SETTINGS.items()}
 
 
 def _bad(message: str) -> PaceError:

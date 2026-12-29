@@ -175,10 +175,16 @@ STATIC_COMMANDS: list[dict[str, Any]] = [
      "keyed": "none", "args": ["FILE"], "flags": ["--dry-run"], "default_fields": [], "series": [], "ttl_s": 0,
      "write": True},
     {"name": "requests list", "help": "The dashboard requests saved on this computer: {waiting, outcomes}. waiting lists "
-     "those the next requests apply gets, each {id, at, op, params}; outcomes the newest 50 done, oldest first, each "
+     "those the dashboard server (pace serve) applies on its next run, each {id, at, op, params}; outcomes the newest 50 done, oldest first, each "
      "{id, at, op, params, status (applied | refused), reason, time (ISO UTC)}. Reads one local file "
      "($PACE_HOME/dashboard/requests-pending.json), empty lists without it; no login and no network call.",
      "keyed": "none", "args": [], "flags": [], "default_fields": [], "series": [], "ttl_s": 0},
+    {"name": "serve", "help": "Serve the dashboard page on 127.0.0.1 until SIGTERM or Ctrl-C, for the athlete's own devices "
+     "through Tailscale Serve. It applies the requests pressed on the page, and every hour syncs rides and exports the "
+     "data. The athlete runs it, never the coach: it does not return. It logs to stderr and prints nothing on stdout; "
+     "only a failure to start or an unexpected stop prints the error envelope. --port (default 8788; 0 takes a free one). "
+     "--user LOGIN (repeatable) lets in only those Tailscale logins, for a tailnet with other people in it.",
+     "keyed": "none", "args": [], "flags": ["--port", "--user"], "default_fields": [], "series": [], "ttl_s": 0},
     {"name": "sync sources", "help": "Every known sync source: {name, title, builtin, enabled, since, logged_in, remembered, "
      "expires_at, last_run ({at, status, uploaded} or null), gave_up}. gave_up lists the rides given up after "
      "3 failed attempts, each {source_id, start, title, code, message, at}, at (ISO UTC) being its last failure, "
@@ -337,6 +343,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
                    "export": "Dashboard export: run the recipe of read commands and write the bundle file.",
                    "init": "Athlete folders: create or refresh one; adopt the default data.",
                    "requests": "Dashboard page requests: apply the shoe, effort and weigh-in requests the athlete pressed; list what waits.",
+                   "serve": "Dashboard server: the page on the athlete's own devices; the athlete runs it, never the coach.",
                    "sync": "Sync rides from other apps (MyWhoosh built in) into Garmin Connect: sources, enable, run.",
                    "zones": "Lactate thresholds and zones: estimate from history, analyze field tests, record, accept (local file); push to the watch."},
         "commands": commands,
@@ -394,7 +401,7 @@ def build_schema(group: str | None) -> dict[str, Any]:
 
 def schema(group: str | None = typer.Argument(None, help="Restrict to one group.")) -> None:
     """Machine-readable manifest of every command, flag, unit and error code."""
-    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "sync", "zones"}
+    known = set(GROUPS) | {"activity", "auth", "cache", "config", "workout", "log", "diary", "plan", "load", "chart", "export", "init", "requests", "serve", "sync", "zones"}
     if group is not None and group not in known:
         fail("schema", PaceError("bad_args", f"Unknown group {group!r}. Groups: {', '.join(sorted(known))}."))
 

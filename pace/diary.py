@@ -27,6 +27,8 @@ EMPTY: dict[str, Any] = {"profile": {}, "entries": [], "next_id": 1}
 _BOOKKEEPING_PREFIXES = ("checkin.", "dashboard.")
 _BOOKKEEPING_KEYS = ("units",)
 _PARENT_KEYS = ("event", "checkin", "dashboard")
+#: The claude.ai page, or the one `pace serve` serves over Tailscale (HOST.TAILNET.ts.net).
+_DASHBOARD_URL = re.compile(r"https://(claude\.ai/.*|[a-z0-9-]+\.[a-z0-9-]+\.ts\.net(:[0-9]{1,5})?(/\S*)?)")
 
 
 def diary_path() -> Path:
@@ -112,8 +114,9 @@ def _normalize(key: str, value: str) -> str | int | bool:
         return value.lower()
     if key == "checkin.last":
         return _parse_checkin_last(value)
-    if key == "dashboard.url" and not value.startswith("https://claude.ai/"):
-        raise _bad("dashboard.url must start with https://claude.ai/")
+    if key == "dashboard.url" and not _DASHBOARD_URL.fullmatch(value):
+        raise _bad("dashboard.url must start with https://claude.ai/ or be https://HOST.TAILNET.ts.net[:PORT]/ "
+                   "(the address of `pace serve`)")
     return value
 
 

@@ -247,3 +247,10 @@ def test_exportable_flags_and_export_block() -> None:
 def test_exportable_static_names_exist() -> None:
     from pace.commands.schema import EXPORTABLE_STATIC
     assert EXPORTABLE_STATIC <= {c["name"] for c in build_schema(None)["commands"]}
+
+
+def test_serve_is_the_athletes_command() -> None:
+    [entry] = build_schema("serve")["commands"]
+    assert entry["name"] == "serve" and entry["flags"] == ["--port", "--user"] and entry["exportable"] is False
+    assert "never the coach" in entry["help"]
+    assert json.loads(runner.invoke(app, ["schema", "serve"]).stdout)["ok"]
