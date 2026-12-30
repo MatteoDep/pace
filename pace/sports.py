@@ -26,3 +26,17 @@ def family(type_key: "str | dict | None") -> str:
     if type_key.startswith("e_bike_"):
         return "cycling"
     return _BY_KEY.get(type_key, "other")
+
+
+def activity_seconds(values: dict, type_key: "str | dict | None") -> float:
+    """How long an activity counts: moving time when above 0, else total time (`duration`); 0 when both are missing.
+
+    A virtual ride counts its total time: Garmin's moving time can be minutes for an hour's ride (seen with MyWhoosh),
+    apparently because it only covers the laps in the uploaded file.
+    """
+    if isinstance(type_key, dict):
+        type_key = type_key.get("typeKey")
+    moving, total = values.get("movingDuration") or 0, values.get("duration") or 0
+    if type_key == "virtual_ride":
+        return total or moving
+    return moving if moving > 0 else total

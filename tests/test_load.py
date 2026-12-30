@@ -128,6 +128,16 @@ def test_hours_use_moving_duration_else_duration() -> None:
     assert d["2026-11-16"]["actual"]["hours"] == 0.5
 
 
+def test_hours_of_a_virtual_ride_use_total_time() -> None:
+    def hours(type_):
+        a = {**act("2026-11-16", secs=900, type_=type_), "duration": 5400}
+        res = agg([a], [], date(2026, 11, 16), date(2026, 11, 16), sport="all")
+        return by_day(res)["2026-11-16"]["actual"]["hours"]
+
+    assert hours("virtual_ride") == 1.5
+    assert hours("cycling") == 0.25
+
+
 def test_default_range() -> None:
     plan = {"sessions": []}
     assert load.default_range(plan, today=TODAY, weeks=2, weeks_ahead=None) == (date(2026, 11, 9), date(2026, 11, 22))

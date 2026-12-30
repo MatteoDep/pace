@@ -163,15 +163,17 @@ def test_intensity_chart_default_range(api) -> None:
     assert code == 2
 
 
-def test_activity_chart_by_id(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize(("type_key", "seconds", "speed_kmh"),
+                         [("road_biking", 600, 12.0), ("virtual_ride", 1200, 6.0)])
+def test_activity_chart_by_id(monkeypatch, tmp_path, type_key, seconds, speed_kmh) -> None:
     calls = []
 
     async def safe_call(method, *args, **kwargs):
         calls.append((method, args))
         if method == "get_activity":
-            return True, {"activityTypeDTO": {"typeKey": "road_biking"},
+            return True, {"activityTypeDTO": {"typeKey": type_key},
                           "summaryDTO": {"startTimeLocal": "2026-11-10T07:00:00.0", "distance": 2000.0,
-                                         "movingDuration": 600.0, "averageSpeed": 3.33}}, None
+                                         "movingDuration": 600.0, "duration": 1200.0}}, None
         keys = ("directTimestamp", "directHeartRate", "directSpeed", "sumDistance", "directElevation")
         rows = [{"metrics": [1_700_000_000_000 + i * 60_000, 130, 6.0, i * 360.0, 50.0]} for i in range(6)]
         return True, {"metricDescriptors": [{"key": k, "metricsIndex": i} for i, k in enumerate(keys)],
@@ -181,7 +183,8 @@ def test_activity_chart_by_id(monkeypatch, tmp_path) -> None:
     code, doc = _run("activity", "42")
     assert code == 0 and doc["data"]["path"].endswith("activity-42.png")
     assert doc["data"]["range"] == {"from": "2026-11-10", "to": "2026-11-10"}
-    assert doc["data"]["summary"]["family"] == "cycling" and "avg_speed_kmh" in doc["data"]["summary"]
+    summary = doc["data"]["summary"]
+    assert (summary["family"], summary["moving_time_s"], summary["avg_speed_kmh"]) == ("cycling", seconds, speed_kmh)
     assert sorted(c[0] for c in calls) == ["get_activity", "get_activity_details"]
 
 

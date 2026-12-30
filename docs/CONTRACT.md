@@ -393,7 +393,9 @@ Each day `{"date", "sessions", "unplanned"}`; days with neither are omitted.
 A session entry is `{"id", "title", "sport", "intensity", "status", "target", "stale", "actual"}`.
 `actual` is null or `{"activity_id", "type", "duration_s", "distance_m", "elevation_m", "avg_pace_s_per_km", "avg_hr", "hr_zones_s", "rpe", "feel"}`.
 `avg_pace_s_per_km` is `1000 / averageSpeed`, null when the speed is 0.
-`hr_zones_s` holds the seconds in Garmin's five watch zones (null entries kept); `duration_s` is the moving time when above 0, else the elapsed time.
+`hr_zones_s` holds the seconds in Garmin's five watch zones (null entries kept).
+`duration_s` is the moving time (`movingDuration`) when above 0, else the total time (`duration`).
+A `virtual_ride` always counts its total time: Garmin's moving time can be minutes for an hour's ride (seen with MyWhoosh), apparently because it only covers the laps in the uploaded file.
 An `unplanned` entry is an activity no session took: `{"activity_id", "type", "sport", "duration_s", "distance_m", "avg_hr", "hr_zones_s", "rpe", "feel"}`.
 
 Each activity is used at most once, matched in this order:
@@ -476,7 +478,7 @@ The range always covers whole ISO weeks (Monday to Sunday).
 
 `data = {"weeks", "days", "range": {"from", "to"}, "sport", "today"}`; `today` is the local ISO date the split between actual and projected used, so consumers cut at the same day.
 Metrics are `km`, `elev_m` and `hours`, rounded to 2 decimals at output only.
-An activity counts `distance / 1000`, `elevationGain` and `movingDuration` (else `duration`) over 3600; a missing value counts 0.
+An activity counts `distance / 1000`, `elevationGain` and its duration over 3600, by the `duration_s` rule of `plan status` (moving time, or total time for a `virtual_ride`); a missing value counts 0.
 Its day is the local date from `startTimeLocal`, never the GMT one.
 A session counts its `target` (`distance_m / 1000`, `elevation_m`, `duration_s / 3600`); a null target value adds 0 and is counted in `planned.missing`.
 Sessions with status `skipped` or intensity `rest` are left out; a stored `done` session counts.
@@ -561,6 +563,7 @@ Kinds so far:
   The title is the activity name (else "Activity") and its local date, never the id.
   `range` is the day of the activity, `from` = `to`.
   `summary = {"activity_id", "family", "distance_km", "moving_time_s", "avg_pace_min_km" (running) or "avg_speed_kmh" (others), "avg_hr", "elevation_gain_m", "empty"}`.
+  `moving_time_s` follows the `duration_s` rule of `plan status`, so for a `virtual_ride` it is the total time.
 
 ## Sleep range
 

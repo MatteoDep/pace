@@ -4,7 +4,7 @@ from datetime import date
 from typing import Any
 
 from pace.plan import MODIFIED_TOLERANCE
-from pace.sports import UNTRACKED, family
+from pace.sports import UNTRACKED, activity_seconds, family
 
 
 def _type(a: dict[str, Any]) -> str | None:
@@ -13,7 +13,7 @@ def _type(a: dict[str, Any]) -> str | None:
 
 
 def _duration(a: dict[str, Any]) -> float:
-    return a.get("movingDuration") or a.get("duration") or 0
+    return activity_seconds(a, _type(a))
 
 
 def _day(a: dict[str, Any]) -> str:

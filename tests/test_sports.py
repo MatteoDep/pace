@@ -2,7 +2,7 @@
 
 import pytest
 
-from pace.sports import PUSHABLE, SESSION_SPORTS, UNTRACKED, family
+from pace.sports import PUSHABLE, SESSION_SPORTS, UNTRACKED, activity_seconds, family
 
 
 @pytest.mark.parametrize("key,expected", [
@@ -26,3 +26,17 @@ def test_family_accepts_type_dict() -> None:
     assert family({"typeKey": "trail_running", "typeId": 6}) == "running"
     assert family({"typeKey": "indoor_cycling"}) == "cycling"
     assert family({}) == "other" and family({"typeKey": None}) == "other"
+
+
+@pytest.mark.parametrize(("type_", "values", "seconds"), [
+    ("virtual_ride", {"duration": 3000.0, "movingDuration": 900.0}, 3000.0),
+    ({"typeKey": "virtual_ride"}, {"duration": 3000.0, "movingDuration": 900.0}, 3000.0),
+    ("virtual_ride", {"duration": None, "movingDuration": 900.0}, 900.0),
+    ("cycling", {"duration": 3000.0, "movingDuration": 900.0}, 900.0),
+    ("virtual_run", {"duration": 3000.0, "movingDuration": 900.0}, 900.0),
+    ("indoor_cycling", {"duration": 3000.0, "movingDuration": 0.0}, 3000.0),
+    (None, {"duration": 3000.0, "movingDuration": 900.0}, 900.0),
+    ("virtual_ride", {}, 0),
+])
+def test_activity_seconds(type_, values, seconds) -> None:
+    assert activity_seconds(values, type_) == seconds

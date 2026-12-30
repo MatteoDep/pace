@@ -6,7 +6,7 @@ from typing import Any
 from pace import plan as plan_store
 from pace.cache import Cache
 from pace.commands._helpers import cached_call
-from pace.sports import family
+from pace.sports import activity_seconds, family
 
 METRICS = ("km", "elev_m", "hours")
 MAX_WEEKS_AHEAD = 26
@@ -41,10 +41,8 @@ def _type_key(a: dict) -> str | None:
 
 
 def _activity_values(a: dict) -> dict[str, float]:
-    moving = a.get("movingDuration") or 0
-    secs = moving if moving > 0 else (a.get("duration") or 0)
     return {"km": (a.get("distance") or 0) / 1000, "elev_m": float(a.get("elevationGain") or 0),
-            "hours": secs / 3600}
+            "hours": activity_seconds(a, _type_key(a)) / 3600}
 
 
 def _session_values(s: dict) -> tuple[dict[str, float], dict[str, int]]:

@@ -9,7 +9,7 @@ from pace.cache import detail_ttl
 from pace.charts import style
 from pace.commands._helpers import cached_call
 from pace.commands.activity import details_table
-from pace.sports import family
+from pace.sports import activity_seconds, family
 
 MIN_SPEED_MPS = 0.5  # slower samples are standing still: no pace for them
 MAX_POINTS = 300  # the finest bucket that keeps a run under this many points (a line, not a table)
@@ -26,8 +26,8 @@ async def fetch(start: date, end: date, *, today: date, cache: Any, tracker: Any
     type_key = kind.get("typeKey") if isinstance(kind, dict) else kind
     day = ((info.get("summaryDTO") or {}).get("startTimeLocal") or "")[:10]
     when = date.fromisoformat(day) if len(day) == 10 else today
-    return {"details": payload or {}, "info": info, "family": family(type_key), "id": activity_id,
-            "range": {"from": when.isoformat(), "to": when.isoformat()}}
+    return {"details": payload or {}, "info": info, "type": type_key, "family": family(type_key),
+            "id": activity_id, "range": {"from": when.isoformat(), "to": when.isoformat()}}
 
 
 def _table(data: dict) -> tuple[dict, str]:
@@ -51,12 +51,12 @@ def _summary(data: dict, s: dict[str, list[float | None]]) -> dict:
     hrs = [h for h in s["hr"] if h is not None]
     sm = data["info"].get("summaryDTO") or {}
     distance = sm.get("distance") if sm.get("distance") is not None else (max(dists) if dists else None)
-    moving = sm.get("movingDuration") or sm.get("duration")
-    speed = sm.get("averageSpeed") or (distance / moving if distance and moving else None)
+    seconds = activity_seconds(sm, data.get("type"))
+    speed = sm.get("averageSpeed") or (distance / seconds if distance and seconds else None)
     running = data["family"] == "running"
     out: dict[str, Any] = {"activity_id": data["id"], "family": data["family"],
                            "distance_km": round(distance / 1000, 2) if distance is not None else None,
-                           "moving_time_s": round(moving) if moving else None}
+                           "moving_time_s": round(seconds) if seconds else None}
     if running:
         out["avg_pace_min_km"] = round(1000 / speed / 60, 2) if speed and speed >= MIN_SPEED_MPS else None
     else:
@@ -75,7 +75,7 @@ def _pace_label(value: float, _pos: int) -> str:
 
 
 def render(data: dict, out: Path, **_: Any) -> dict:
-    """data = {details: get_activity_details payload, info: get_activity payload, family, id, range}."""
+    """data = {details: get_activity_details payload, info: get_activity payload, type, family, id, range}."""
     from matplotlib.ticker import FuncFormatter
 
     s = _series(data)

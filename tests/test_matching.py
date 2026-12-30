@@ -137,3 +137,24 @@ def test_closest_pairing_is_relative() -> None:
                 [act(10, duration=700, distance=20500.0), act(11, duration=3000, distance=50000.0)], today=TODAY)
     s = sessions_of(out)
     assert s[2]["actual"]["activity_id"] == 10 and s[1]["actual"]["activity_id"] == 11
+
+
+def test_virtual_ride_counts_total_time() -> None:
+    # A 50 minute ride that Garmin gives 15 minutes of moving time.
+    def status_and_total(type_):
+        out = match([sess(1, sport="cycling", duration=3000)],
+                    [act(10, type_=type_, duration=3000, movingDuration=900)], today=TODAY)
+        s = sessions_of(out)[1]
+        return s["status"], s["actual"]["duration_s"], out["totals"]["cycling"]["actual"]["duration_s"]
+
+    assert status_and_total("virtual_ride") == ("done", 3000, 3000)
+    assert status_and_total("road_biking") == ("modified", 900, 900)
+
+
+def test_virtual_ride_pairs_by_total_time() -> None:
+    # By moving time (900 s) the virtual ride would lose the 3000 s session to the 2000 s outdoor ride.
+    out = match([sess(1, sport="cycling", duration=3000)],
+                [act(10, type_="cycling", duration=2000),
+                 act(11, type_="virtual_ride", duration=3000, movingDuration=900)], today=TODAY)
+    assert sessions_of(out)[1]["actual"]["activity_id"] == 11
+    assert unplanned_of(out) == [10]
